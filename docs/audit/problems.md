@@ -13,6 +13,29 @@ readable and matched to their titles).
   may drift after later edits. Anything marked "Counterexample" was traced through the
   source path.
 
+### Revalidation on 2026-12-01
+
+This pass confirmed and fixed two issues:
+
+- `string_of_nat` mapped every value above 9 to `"X"`; it now emits decimal digits with
+  fuel derived from `Nat.log2 n`. Coq examples cover 0, 10, and 12345.
+- The Rocq core checker had a direct-lambda application shortcut that used `Any` as the
+  lambda result type without checking its body. The shortcut is removed, with a regression
+  fixture for `resume` outside a handler.
+
+Two attempted fixes exposed compatibility constraints and were reverted:
+
+- Tightening effect-row comparison to mutual subsumption caused a core-check failure while
+  bootstrapping the self-hosted lexer. Effect-row compatibility remains an open issue.
+- Checking assignment targets and their value types also caused a bootstrap type-check
+  failure. Assignment target validation and `let` versus `var` mutability remain open.
+
+Unbound capitalized identifiers remain accepted by both elaborators. Removing that fallback
+caused enum names such as `TokenKind` to fail during bootstrap, so this needs a hygiene-aware
+binding fix before the fallback can be removed.
+
+Validation passed with `nix develop --command sh -c "coq_makefile -f _CoqProject -o Makefile && make && dune build && dune runtest"`. Other inventory entries still need revalidation before they are treated as current.
+
 ## Fix status
 
 The inventory below is a snapshot of the audited tree and is left as written. These

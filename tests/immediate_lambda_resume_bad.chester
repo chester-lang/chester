@@ -1,0 +1,1 @@
+def main(): Integer = (\x => resume(1))(0);

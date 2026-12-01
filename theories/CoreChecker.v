@@ -611,7 +611,8 @@ Definition is_preamble_prim (name : string) : bool :=
      "true"; "false"; "null"; "undefined"; "resume";
      "fmt"; "math"; "os"; "console"].
 
-(* Mirror elaborator: types, prims, FFI packages, runtime hooks stay free. *)
+(* Mirror the elaborator: uppercase names remain accepted for legacy type and
+   constructor references, alongside explicit runtime hooks. *)
 Definition is_allowed_unbound (name : string) : bool :=
   orb (name_is_upper name)
     (orb (is_preamble_prim name)
@@ -1021,7 +1022,7 @@ Fixpoint funty_pi_compat (params : list (string * AST)) (ret pi : AST) {struct p
   end.
 
 (* Soft equality: structural (equiv_ast / FunTy / App / Pi) plus Int/Bool/Unit/Type aliases.
-   FunTy/Pi effect rows are compatible when either subsumes the other. *)
+   Effect row compatibility remains an approximation. *)
 Fixpoint types_compat_raw (t1 t2 : AST) {struct t1} : bool :=
   orb (equiv_ast_raw t1 t2)
     (orb
@@ -1355,14 +1356,8 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
         end
       in
       if negb ctor_arity_ok then TyErr "Wrong number of type arguments" else
-      (* Prefer structural lambda application: re-inferring [AstLam] as [AstPi]
-         can fail when the elaborator left unsolved metas in the binder type. *)
-      let lam_pi :=
-        match strip_span func with
-        | AstLam n aty _ => Some (n, aty, AnyType)
-        | _ => None
-        end
-      in
+      (* Always infer a lambda through its body before applying it. A shortcut
+         that supplied [Any] as the return type skipped body validation. *)
       let apply_pi (argName : string) (argTy retTy : AST) : TyResult AST :=
         match args with
         | [] => meet_expected (AstPi argName argTy retTy []) expected
@@ -1414,9 +1409,6 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
             end
         end
       in
-      match lam_pi with
-      | Some (n, aty, rty) => apply_pi n aty rty
-      | None =>
       match infer_check env func None with
       | TyOk fty0 =>
           match strip_span (whnf fty0) with
@@ -1496,7 +1488,6 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
               in check_args args
           end
       | TyErr e => TyErr e
-      end
       end
 
   | AstImplicitApp func args =>

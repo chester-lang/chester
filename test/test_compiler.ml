@@ -556,6 +556,10 @@ let%expect_test "higher_order_bad rejects wrong argument to arrow param" =
   expect_type_error "tests/higher_order_bad.chester";
   [%expect {| Type mismatch |}]
 
+let%expect_test "immediately applied lambda body is checked" =
+  expect_type_error "tests/immediate_lambda_resume_bad.chester";
+  [%expect {| Core check: resume outside handler |}]
+
 let%expect_test "unknown_type_bad rejects undeclared type" =
   expect_type_error "tests/unknown_type_bad.chester";
   [%expect {| Unknown type: Missing |}]

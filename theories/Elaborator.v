@@ -9,11 +9,32 @@ Require Import Chester.CoreChecker.
 
 Require Import String.
 
-Fixpoint string_of_nat (n : nat) : string :=
-    match n with
-    | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4" | 5 => "5"
-    | 6 => "6" | 7 => "7" | 8 => "8" | 9 => "9" | _ => "X"
-    end.
+Definition string_of_nat (n : nat) : string :=
+  let digit_char (d : nat) : string :=
+    match d with
+    | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4"
+    | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | _ => "9"
+    end
+  in
+  let fix go (fuel value : nat) (acc : string) : string :=
+    match fuel with
+    | 0 => acc
+    | S fuel' =>
+        if Nat.eqb value 0 then acc
+        else go fuel' (Nat.div value 10)
+          (digit_char (Nat.modulo value 10) ++ acc)
+    end
+  in
+  if Nat.eqb n 0 then "0" else go (S (Nat.log2 n)) n "".
+
+Example string_of_nat_zero : string_of_nat 0 = "0"%string.
+Proof. reflexivity. Qed.
+
+Example string_of_nat_multi_digit : string_of_nat 10 = "10"%string.
+Proof. reflexivity. Qed.
+
+Example string_of_nat_larger : string_of_nat 12345 = "12345"%string.
+Proof. reflexivity. Qed.
 
 Definition digit_value (c : ascii) : option nat :=
   match c with
