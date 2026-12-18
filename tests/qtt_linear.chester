@@ -1,0 +1,43 @@
+// Quantitative Type Theory (QTT, Atkey / Idris 2):
+// 0 = erased at run time, 1 = linear (used exactly once), default = ω (unrestricted).
+
+// Erased argument `0 n: Nat` is allowed in type/erased positions and ignored at runtime.
+def ignoreN(0 n: Nat, x: Integer): Integer = x;
+
+// Passing an erased `0 n` to another 0-multiplicity argument (Atkey's Γ1 + 0*Γ2 = Γ1).
+def pass_erased(0 n: Nat, x: Integer): Integer = ignoreN(n, x);
+
+// Linear identity: uses `1 x` exactly once.
+def consume_once(1 x: Integer): Integer = int_add(x, 1);
+
+// Linear branching: uses `1 x` exactly once in each branch of `if/else`.
+def branch_linear(b: Bool, 1 x: Integer): Integer = {
+  if b then int_add(x, 1) else int_sub(x, 1)
+};
+
+// Linear resource protocol (Idris 2 Door example).
+enum Door {
+  case MkDoor(id: Integer)
+};
+
+def openDoor(1 d: Door): Door = d;
+def closeDoor(1 d: Door): Door = d;
+def deleteDoor(1 d: Door): Integer = {
+  match d {
+    case MkDoor(id) => id
+  }
+};
+
+def useDoor(1 d: Door): Integer = {
+  let d1 = openDoor(d);
+  let d2 = closeDoor(d1);
+  deleteDoor(d2)
+};
+
+def main(): Integer = {
+  let a = pass_erased(5, 10);
+  let b = consume_once(41);
+  let c = branch_linear(true, 7);
+  let d = useDoor(Door.MkDoor(1));
+  int_add(a, int_add(b, int_add(c, d)))
+};

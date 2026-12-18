@@ -1,0 +1,4 @@
+// Unguarded signed integer subtraction: `n - 1` is not bounded below by 0.
+def loop(n: Integer): Integer / {} = loop(int_sub(n, 1));
+
+def main(): Integer = 0;

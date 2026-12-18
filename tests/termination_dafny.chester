@@ -1,0 +1,68 @@
+// Dafny-style termination checking: all functions below carry a closed pure
+// effect row `/ {}` (no `div`) and are proved terminating.
+
+// 1. Bounded integer countdown (`n > 0` proves `0 <= n - 1 < n`).
+def countdown(n: Integer): Integer / {} = {
+  if int_gt(n, 0) then countdown(int_sub(n, 1)) else 0
+};
+
+// 2. Builtin `Nat` (non-negative by type, so `n == 0` guard suffices).
+def nat_countdown(n: Nat): Nat / {} = {
+  if nat_eq(n, 0) then 0 else nat_countdown(nat_sub(n, 1))
+};
+
+// 3. Builtin `Ordinal` (transfinite well-founded ordinals, Dafny-style `ORDINAL`).
+def ord_countdown(o: Ordinal): Integer / {} = {
+  if ord_is_zero(o) then 0 else ord_countdown(ord_pred(o))
+};
+
+// 4. Lexicographic tuple decrease on `(m, n)` (Ackermann-style).
+def ack(m: Integer, n: Integer): Integer / {} = {
+  if int_le(m, 0) then int_add(n, 1)
+  else if int_le(n, 0) then ack(int_sub(m, 1), 1)
+  else ack(int_sub(m, 1), ack(m, int_sub(n, 1)))
+};
+
+// 5. Explicit `decreases(n - i)` for upward counting (`i < n`).
+def count_up(i: Integer, n: Integer): Integer / {} = {
+  decreases(int_sub(n, i));
+  if int_lt(i, n) then count_up(int_add(i, 1), n) else i
+};
+
+// 6. Mutual recursion with Dafny lexicographic tie-breaker `decreases(n, 1)` / `decreases(n, 0)`.
+def is_even(n: Integer): Bool / {} = {
+  decreases(n, 1);
+  if int_le(n, 0) then true else is_odd(n)
+};
+
+def is_odd(n: Integer): Bool / {} = {
+  decreases(n, 0);
+  if int_le(n, 0) then false else is_even(int_sub(n, 1))
+};
+
+// 7. Structural ADT decrease.
+enum Peano {
+  case Z;
+  case S(p: Peano)
+};
+
+def peano_to_int(x: Peano): Integer / {} = {
+  match x {
+    case Z => 0;
+    case S(p) => int_add(1, peano_to_int(p))
+  }
+};
+
+// 8. Guarded list tail decrease (`list_length(xs) > 0`).
+def list_len(xs: List(Integer)): Integer / {} = {
+  if int_gt(list_length(xs), 0) then int_add(1, list_len(advance(xs))) else 0
+};
+
+def main(): Integer = {
+  let a = countdown(5);
+  let b = ack(1, 2);
+  let c = count_up(0, 5);
+  let d = peano_to_int(Peano.S(Peano.S(Peano.Z)));
+  let e = list_len([1, 2, 3]);
+  int_add(a, int_add(b, int_add(c, int_add(d, e))))
+};

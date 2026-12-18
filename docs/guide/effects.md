@@ -123,13 +123,27 @@ unlike `State` / `Choose`, there is no user handler for `io`.
 
 ## Termination and `div`
 
-A recursive function is accepted when every self-call passes a strictly smaller argument: `int_sub` / `prim__int_sub` of a parameter by a positive literal, `advance` / `prim__list_tail` of a parameter, or a field bound by matching on that parameter. `let` names bound to such a decrease count as smaller too.
+Chester uses a Dafny-style termination checker (`theories/Termination.v`). A recursive (or mutually recursive) function is accepted without `div` when every call within its strongly connected component strictly decreases its `decreases` tuple in lexicographic order:
 
-Any other recursion must carry the `div` effect. An unannotated definition gets `div` inferred. A written row such as `/ {io}` that omits `div` is rejected.
+- **Default `decreases` tuple**: the function's parameters in declaration order `(p1, p2, ...)`.
+- **Explicit `decreases(e1, e2, ...)`**: optional leading statement in the function body (zero runtime cost; erased by backends).
+- **Well-founded orders** (path-sensitive under `if`/`else` guards and `match` patterns, invalidated on `let` shadowing and `var` mutation):
+  - **Integers**: `0 <= e' < e` (e.g., `int_sub(n, 1)` when `n > 0` or `!(n <= 0)`, `int_div(n, 2)` when `n > 0`, and upward differences `int_sub(n, int_add(i, 1)) < int_sub(n, i)` when `i < n`).
+  - **ADTs (`enum`)**: constructor fields bound by matching on a parameter.
+  - **Lists**: `advance(xs)` / `prim__list_tail(xs)` when `xs` is guarded non-empty (e.g., `int_gt(list_length(xs), 0)` or `!list_is_empty(xs)`).
+  - **Booleans**: `false < true`.
+- **Mutual recursion & module-qualified calls**: call-graph SCCs are checked across blocks and modules (including `M.f(...)`), using lexicographic tie-breakers such as `decreases(n, 1)` / `decreases(n, 0)`.
+
+Any other recursion must carry the `div` effect. An unannotated definition gets `div` inferred. A written closed row such as `/ {}` or `/ {io}` that omits `div` is rejected.
 
 ```chester
-def fact(n: Integer): Integer = {
-  if int_eq(n, 0) then 1 else fact(int_sub(n, 1))
+def countdown(n: Integer): Integer / {} = {
+  if int_gt(n, 0) then countdown(int_sub(n, 1)) else 0
+};
+
+def count_up(i: Integer, n: Integer): Integer / {} = {
+  decreases(int_sub(n, i));
+  if int_lt(i, n) then count_up(int_add(i, 1), n) else i
 };
 
 def loop(): Integer / {div} = loop();

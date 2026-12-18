@@ -1,0 +1,14 @@
+// Pattern matching on an erased variable `0 b` -> must be rejected.
+enum Flag {
+  case On;
+  case Off
+};
+
+def bad_match(0 b: Flag): Integer = {
+  match b {
+    case On => 1;
+    case Off => 0
+  }
+};
+
+def main(): Integer = 0;

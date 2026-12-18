@@ -1,0 +1,16 @@
+// Agda-style ordinal-indexed sorts: Type(0), Type(1), Type(omega), Prop(0), SSet(0),
+// and universe-polymorphic functions over `Ordinal`.
+
+def id0(T: Type(0), x: T): T / {} = x;
+
+def id1(T: Type(1), x: T): T / {} = x;
+
+def id_omega(T: Type(omega), x: T): T / {} = x;
+
+def id_poly(l: Ordinal, T: Type(l), x: T): T / {} = x;
+
+def prop_id(P: Prop(0), p: P): P / {} = p;
+
+def sset_id(S: SSet(0), s: S): S / {} = s;
+
+def main(): Integer = id0(Integer, 42);

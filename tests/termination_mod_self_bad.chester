@@ -1,0 +1,6 @@
+// Module-qualified self-call without `div` must be rejected.
+module M {
+  def loop(): Integer / {} = M.loop();
+};
+
+def main(): Integer = 0;

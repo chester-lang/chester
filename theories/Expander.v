@@ -209,7 +209,7 @@ Definition try_parse_infix (op_env : OpEnv) (elems : list CST) (span : Span) : o
 
 (** Split a trailing effect-row annotation `T / {e1, e2}` from a type SeqOf.
     Effect rows use braces (Block). Returns (ret_ty, effect names). *)
-Definition split_ty_effect_row (tys : list CST) (span : Span) : (CST * list string) :=
+Definition split_ty_effect_row (tys : list CST) (span : Span) : (CST * option (list string)) :=
   let fix names_of_cst (c : CST) {struct c} : list string :=
     let fix go_list (es : list CST) : list string :=
       match es with
@@ -246,7 +246,7 @@ Definition split_ty_effect_row (tys : list CST) (span : Span) : (CST * list stri
   in
   match rev tys with
   | Block _ _ _ as b :: Symbol "/" _ :: ret_rev =>
-      (pack_ret ret_rev, names_of_block b)
+      (pack_ret ret_rev, Some (names_of_block b))
   | _ =>
       let ret :=
         match tys with
@@ -254,15 +254,17 @@ Definition split_ty_effect_row (tys : list CST) (span : Span) : (CST * list stri
         | [t] => t
         | _ => SeqOf tys span
         end
-      in (ret, [])
+      in (ret, None)
   end.
 
-(** Encode declared effect row on a return type for the elaborator. *)
-Definition with_effect_row (ret : CST) (effs : list string) (span : Span) : CST :=
+(** Encode declared effect row on a return type for the elaborator.
+    [Some []] represents an explicit closed empty row `/ {}` (pure/total);
+    [None] represents an unannotated return type. *)
+Definition with_effect_row (ret : CST) (effs : option (list string)) (span : Span) : CST :=
   match effs with
-  | [] => ret
-  | _ =>
-      let eff_syms := map (fun n => Symbol n span) effs in
+  | None => ret
+  | Some es =>
+      let eff_syms := map (fun n => Symbol n span) es in
       AppCST (Symbol "#effect_row" span) [ret; ListLiteral eff_syms span] span
   end.
 
@@ -926,6 +928,19 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
                             let extract_arg (a: CST) : (string * CST) := 
                                match a with
                                | Symbol n _ => (n, Symbol "Unknown" empty_span)
+                               | SeqOf (IntegerLiteral q _ :: Symbol n _ :: Symbol kwd2 _ :: rest_ty) sp =>
+                                   if eqb kwd2 ":" then
+                                      let ty0 := match rest_ty with
+                                                 | [] => Symbol "Unknown" empty_span
+                                                 | [t] => t
+                                                 | _ => expand_seq_expr env rest_ty sp
+                                                 end in
+                                      let ty_cst :=
+                                        if eqb q "0" then AppCST (Symbol "#qtt_0" empty_span) [ty0] sp
+                                        else if eqb q "1" then AppCST (Symbol "#qtt_1" empty_span) [ty0] sp
+                                        else ty0
+                                      in (n, ty_cst)
+                                   else ("unknown", a)
                                | SeqOf (Symbol n _ :: AppCST (Symbol kwd2 _) ty_args _ :: rest_ty) sp => 
                                    if eqb kwd2 ":" then 
                                       let ty_cst := match rest_ty with
@@ -970,6 +985,19 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
                             let extract_arg (a: CST) : (string * CST) := 
                                match a with
                                | Symbol n _ => (n, Symbol "Unknown" empty_span)
+                               | SeqOf (IntegerLiteral q _ :: Symbol n _ :: Symbol kwd2 _ :: rest_ty) sp =>
+                                   if eqb kwd2 ":" then
+                                      let ty0 := match rest_ty with
+                                                 | [] => Symbol "Unknown" empty_span
+                                                 | [t] => t
+                                                 | _ => expand_seq_expr env rest_ty sp
+                                                 end in
+                                      let ty_cst :=
+                                        if eqb q "0" then AppCST (Symbol "#qtt_0" empty_span) [ty0] sp
+                                        else if eqb q "1" then AppCST (Symbol "#qtt_1" empty_span) [ty0] sp
+                                        else ty0
+                                      in (n, ty_cst)
+                                   else ("unknown", a)
                                | SeqOf (Symbol n _ :: AppCST (Symbol kwd2 _) ty_args _ :: rest_ty) sp => 
                                    if eqb kwd2 ":" then 
                                       let ty_cst := match rest_ty with

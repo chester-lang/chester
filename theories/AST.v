@@ -1,5 +1,6 @@
 From Stdlib Require Import Strings.String.
 From Stdlib Require Import List.
+From Stdlib Require Import Bool.
 From Stdlib Require Import PeanoNat.
 Import ListNotations.
 
@@ -97,13 +98,182 @@ Inductive PatternAST : Type :=
   | PatVar : string -> PatternAST
   | PatConstructor : string -> list string -> PatternAST.
 
+(* ========================================================================== *)
+(* Agda-inspired Ordinal-Indexed Sort System (Pure Type System)               *)
+(*                                                                            *)
+(* Ordinals:                                                                  *)
+(*   OrdFin n     : finite ordinal n (0, 1, 2, ...)                           *)
+(*   OrdOmega i   : transfinite ordinal ω + i (ω₀ = ω, ω₁ = ω + 1, ...)       *)
+(*   OrdVar x     : universe-polymorphic ordinal variable ℓ : Ordinal         *)
+(*   OrdSucc l    : successor ordinal lsuc(l)                                 *)
+(*   OrdMax l1 l2 : supremum ordinal l1 ⊔ l2                                  *)
+(*                                                                            *)
+(* Sorts:                                                                     *)
+(*   SortUniv SortType l : Type(l) / Agda Set l                               *)
+(*   SortUniv SortProp l : Prop(l) / Agda Prop l                              *)
+(*   SortUniv SortSSet l : SSet(l) / Agda SSet l                              *)
+(*   SortOrdinalUniv     : Agda LevelUniv (sort of Ordinal)                   *)
+(*   SortSizeUniv        : Agda SizeUniv                                      *)
+(* ========================================================================== *)
+
+Inductive OrdinalLevel : Type :=
+  | OrdFin : nat -> OrdinalLevel
+  | OrdOmega : nat -> OrdinalLevel
+  | OrdVar : string -> OrdinalLevel
+  | OrdSucc : OrdinalLevel -> OrdinalLevel
+  | OrdMax : OrdinalLevel -> OrdinalLevel -> OrdinalLevel.
+
+Inductive SortKind : Type :=
+  | SortType : SortKind
+  | SortProp : SortKind
+  | SortSSet : SortKind.
+
+Inductive Sort : Type :=
+  | SortUniv : SortKind -> OrdinalLevel -> Sort
+  | SortOrdinalUniv : Sort
+  | SortSizeUniv : Sort.
+
+Definition SortType0 : Sort := SortUniv SortType (OrdFin 0).
+
+Definition sort_kind_eqb (k1 k2 : SortKind) : bool :=
+  match k1, k2 with
+  | SortType, SortType | SortProp, SortProp | SortSSet, SortSSet => true
+  | _, _ => false
+  end.
+
+Fixpoint ord_eqb (l1 l2 : OrdinalLevel) {struct l1} : bool :=
+  match l1, l2 with
+  | OrdFin a, OrdFin b => Nat.eqb a b
+  | OrdOmega a, OrdOmega b => Nat.eqb a b
+  | OrdVar a, OrdVar b => String.eqb a b
+  | OrdSucc a, OrdSucc b => ord_eqb a b
+  | OrdMax a1 a2, OrdMax b1 b2 => andb (ord_eqb a1 b1) (ord_eqb a2 b2)
+  | _, _ => false
+  end.
+
+Definition sort_eqb (s1 s2 : Sort) : bool :=
+  match s1, s2 with
+  | SortUniv k1 l1, SortUniv k2 l2 => andb (sort_kind_eqb k1 k2) (ord_eqb l1 l2)
+  | SortOrdinalUniv, SortOrdinalUniv => true
+  | SortSizeUniv, SortSizeUniv => true
+  | _, _ => false
+  end.
+
+Fixpoint ord_free_in (x : string) (l : OrdinalLevel) {struct l} : bool :=
+  match l with
+  | OrdFin _ | OrdOmega _ => false
+  | OrdVar y => String.eqb x y
+  | OrdSucc l' => ord_free_in x l'
+  | OrdMax l1 l2 => orb (ord_free_in x l1) (ord_free_in x l2)
+  end.
+
+Definition sort_free_in (x : string) (s : Sort) : bool :=
+  match s with
+  | SortUniv _ l => ord_free_in x l
+  | SortOrdinalUniv | SortSizeUniv => false
+  end.
+
+Definition ord_succ (l : OrdinalLevel) : OrdinalLevel :=
+  match l with
+  | OrdFin n => OrdFin (S n)
+  | OrdOmega i => OrdOmega (S i)
+  | other => OrdSucc other
+  end.
+
+Definition ord_max (l1 l2 : OrdinalLevel) : OrdinalLevel :=
+  match l1, l2 with
+  | OrdFin n1, OrdFin n2 => OrdFin (Nat.max n1 n2)
+  | OrdOmega i1, OrdOmega i2 => OrdOmega (Nat.max i1 i2)
+  | OrdOmega i, _ => OrdOmega i
+  | _, OrdOmega i => OrdOmega i
+  | OrdFin 0, l => l
+  | l, OrdFin 0 => l
+  | _, _ => if ord_eqb l1 l2 then l1 else OrdMax l1 l2
+  end.
+
+Fixpoint ord_subst (x : string) (v : OrdinalLevel) (l : OrdinalLevel) {struct l}
+  : OrdinalLevel :=
+  match l with
+  | OrdFin n => OrdFin n
+  | OrdOmega i => OrdOmega i
+  | OrdVar y => if String.eqb x y then v else OrdVar y
+  | OrdSucc l' => ord_succ (ord_subst x v l')
+  | OrdMax l1 l2 => ord_max (ord_subst x v l1) (ord_subst x v l2)
+  end.
+
+Definition sort_subst (x : string) (v : OrdinalLevel) (s : Sort) : Sort :=
+  match s with
+  | SortUniv k l => SortUniv k (ord_subst x v l)
+  | SortOrdinalUniv => SortOrdinalUniv
+  | SortSizeUniv => SortSizeUniv
+  end.
+
+(* Agda's U ↝ U': SSet if either is SSet, otherwise U'. *)
+Definition sort_kind_combine (u1 u2 : SortKind) : SortKind :=
+  match u1, u2 with
+  | SortSSet, _ | _, SortSSet => SortSSet
+  | _, u => u
+  end.
+
+(* Agda's PTS axiom: s : univSort s *)
+Definition univSort (s : Sort) : Sort :=
+  match s with
+  | SortUniv SortProp l => SortUniv SortType (ord_succ l)
+  | SortUniv SortType l => SortUniv SortType (ord_succ l)
+  | SortUniv SortSSet l => SortUniv SortSSet (ord_succ l)
+  | SortOrdinalUniv => SortUniv SortType (OrdFin 1)
+  | SortSizeUniv => SortUniv SortType (OrdOmega 0)
+  end.
+
+(* Agda's PTS non-dependent function sort rule: (s1, s2, funSort s1 s2) *)
+Definition funSort (s1 s2 : Sort) : Sort :=
+  match s1, s2 with
+  | SortUniv u1 l1, SortUniv u2 l2 =>
+      SortUniv (sort_kind_combine u1 u2) (ord_max l1 l2)
+  | SortOrdinalUniv, SortUniv u (OrdOmega i) => SortUniv u (OrdOmega i)
+  | SortOrdinalUniv, SortUniv u _ => SortUniv u (OrdOmega 0)
+  | SortOrdinalUniv, SortOrdinalUniv => SortOrdinalUniv
+  | SortSizeUniv, SortSizeUniv => SortSizeUniv
+  | SortUniv _ (OrdOmega i), _ => SortUniv SortType (OrdOmega i)
+  | _, SortSizeUniv => SortSizeUniv
+  | SortSizeUniv, SortUniv u l => SortUniv u l
+  | _, _ => SortUniv SortType (OrdOmega 0)
+  end.
+
+(* Agda's dependent Π-type sort rule: piSort x s1 s2 *)
+Definition piSort (x : string) (s1 s2 : Sort) : Sort :=
+  if negb (sort_free_in x s2) then funSort s1 s2
+  else
+    match s1 with
+    | SortUniv _ (OrdOmega i) => SortUniv SortType (OrdOmega i)
+    | _ => SortUniv SortType (OrdOmega 0)
+    end.
+
+Lemma univSort_fin : forall n,
+  univSort (SortUniv SortType (OrdFin n)) = SortUniv SortType (OrdFin (S n)).
+Proof. reflexivity. Qed.
+
+Lemma univSort_omega : forall i,
+  univSort (SortUniv SortType (OrdOmega i)) = SortUniv SortType (OrdOmega (S i)).
+Proof. reflexivity. Qed.
+
+Lemma funSort_omega_absorbs : forall i n,
+  funSort (SortUniv SortType (OrdOmega i)) (SortUniv SortType (OrdFin n)) =
+  SortUniv SortType (OrdOmega i).
+Proof. reflexivity. Qed.
+
+Lemma piSort_level_poly :
+  piSort "l"%string SortOrdinalUniv (SortUniv SortType (OrdVar "l"%string)) =
+  SortUniv SortType (OrdOmega 0).
+Proof. reflexivity. Qed.
+
 (* 
   The Abstract Syntax Tree (AST). 
   Notice how it includes Meta variables that point to the solver's state. 
 *)
 Inductive AST : Type :=
   | AstRef : string -> AST
-  | AstUniverse : nat -> AST
+  | AstUniverse : Sort -> AST
   | AstTuple : list AST -> AST
   | AstStringLit : string -> AST
   | AstIntLit : nat -> AST

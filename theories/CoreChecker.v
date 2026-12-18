@@ -4,6 +4,8 @@ From Stdlib Require Import Bool.
 Import ListNotations.
 
 Require Import Chester.AST.
+Require Export Chester.Termination.
+Require Export Chester.QTT.
 
 (* An environment mapping variable names to their inferred types *)
 Definition TypeEnv := list (string * AST).
@@ -294,7 +296,16 @@ Fixpoint subst_ast_env (rho : list (string * AST)) (body : AST) {struct body} : 
       | Some (_, u) => u
       | None => body
       end
-  | AstUniverse l => AstUniverse l
+  | AstUniverse s =>
+      let fix subst_s (r : list (string * AST)) (cur : Sort) {struct r} : Sort :=
+        match r with
+        | [] => cur
+        | (k, AstIntLit n) :: rest => subst_s rest (sort_subst k (OrdFin n) cur)
+        | (k, AstRef "omega") :: rest => subst_s rest (sort_subst k (OrdOmega 0) cur)
+        | (k, AstRef y) :: rest => subst_s rest (sort_subst k (OrdVar y) cur)
+        | _ :: rest => subst_s rest cur
+        end
+      in AstUniverse (subst_s rho s)
   | AstTuple elems => AstTuple (map (subst_ast_env rho) elems)
   | AstStringLit s => AstStringLit s
   | AstIntLit n => AstIntLit n
@@ -539,7 +550,7 @@ Fixpoint strip_span (e : AST) : AST :=
 Fixpoint equiv_ast_raw (t1 t2 : AST) : bool :=
   match t1, t2 with
   | AstRef n1, AstRef n2 => String.eqb n1 n2
-  | AstUniverse l1, AstUniverse l2 => Nat.eqb l1 l2
+  | AstUniverse s1, AstUniverse s2 => sort_eqb s1 s2
   | AstStringLit s1, AstStringLit s2 => String.eqb s1 s2
   | AstIntLit n1, AstIntLit n2 => Nat.eqb n1 n2
   | AstBoolLit b1, AstBoolLit b2 => Bool.eqb b1 b2
@@ -619,6 +630,9 @@ Definition is_preamble_prim (name : string) : bool :=
   in_list
     ["int_add"; "int_sub"; "int_mul"; "int_div"; "int_mod"; "int_neg";
      "int_eq"; "int_ne"; "int_lt"; "int_gt"; "int_le"; "int_ge";
+     "nat_add"; "nat_sub"; "nat_pred"; "nat_eq"; "nat_ne"; "nat_lt"; "nat_gt"; "nat_le"; "nat_ge";
+     "ord_add"; "ord_sub"; "ord_pred"; "ord_eq"; "ord_ne"; "ord_lt"; "ord_gt"; "ord_le"; "ord_ge";
+     "ord_is_zero"; "ord_is_succ"; "ord_is_limit"; "ord_offset"; "ordinal_from_nat";
      "bool_or"; "bool_and"; "bool_not";
      "string_eq"; "string_concat"; "string_length"; "string_substring";
      "string_char_at"; "string_append"; "string_to_int"; "int_to_string";
@@ -638,8 +652,22 @@ Definition is_universe_ty (t : AST) : bool :=
   match strip_span (whnf t) with
   | AstUniverse _ => true
   | AstRef n =>
-      orb (String.eqb n "Type") (String.eqb n "TypeUniverse")
+      orb (String.eqb n "Type")
+        (orb (String.eqb n "TypeUniverse")
+          (orb (String.eqb n "Prop")
+            (orb (String.eqb n "SSet")
+              (orb (String.eqb n "OrdinalUniv") (String.eqb n "SizeUniv")))))
   | _ => false
+  end.
+
+Definition sort_of_ast_ty (t : AST) : Sort :=
+  match strip_span (whnf t) with
+  | AstUniverse s => s
+  | AstRef "Prop" => SortUniv SortProp (OrdFin 0)
+  | AstRef "SSet" => SortUniv SortSSet (OrdFin 0)
+  | AstRef "OrdinalUniv" => SortOrdinalUniv
+  | AstRef "SizeUniv" => SortSizeUniv
+  | _ => SortType0
   end.
 
 Definition is_type_param_ref (n : string) : bool :=
@@ -700,7 +728,10 @@ Definition is_any_ty (t : AST) : bool :=
 
 Definition is_int_ty (t : AST) : bool :=
   match strip_span (whnf t) with
-  | AstRef n => orb (String.eqb n "Integer") (String.eqb n "Int")
+  | AstRef n =>
+      orb (String.eqb n "Integer")
+        (orb (String.eqb n "Int")
+          (orb (String.eqb n "Nat") (String.eqb n "Ordinal")))
   | _ => false
   end.
 
@@ -739,9 +770,9 @@ Definition is_non_function_ty (t : AST) : bool :=
 (** Type names the checker knows without a declaration. *)
 Definition is_builtin_ty_name (n : string) : bool :=
   existsb (String.eqb n)
-    ["Integer"; "Int"; "String"; "Bool"; "Boolean"; "bool"; "Unit";
-     "Type"; "TypeUniverse"; "Any"; "Unknown"; "List"; "Option"; "Pair";
-     "Result"; "Tuple"; "Span"].
+    ["Integer"; "Int"; "Nat"; "Ordinal"; "String"; "Bool"; "Boolean"; "bool"; "Unit";
+     "Type"; "TypeUniverse"; "Prop"; "SSet"; "OrdinalUniv"; "SizeUniv";
+     "Any"; "Unknown"; "List"; "Option"; "Pair"; "Result"; "Tuple"; "Span"].
 
 (** Mangled module type components carry their hygiene context with '_'. *)
 Fixpoint string_has_underscore (s : string) : bool :=
@@ -849,7 +880,7 @@ Fixpoint first_unknown_params (scope allowed : list string)
   match ps with
   | [] => None
   | (_, ty) :: rest =>
-      match first_unknown_name scope allowed ty with
+      match first_unknown_name scope allowed (snd (peel_mult ty)) with
       | Some x => Some x
       | None => first_unknown_params scope allowed rest
       end
@@ -1095,150 +1126,8 @@ Definition meet_expected (got : AST) (expected : option AST) : TyResult AST :=
   Core bidirectional checker for elaborated ASTs (post-elaborator).
   Callers should zonk metas before checking when possible.
 *)
-(* Concrete [div] only. Open-row vars are skipped by [effect_row_has] (they do
-   not cover every label); still do not treat μ as satisfying [div]. *)
-Fixpoint effect_has_div (ps : EffectSet) : bool :=
-  match ps with
-  | [] => false
-  | EffectRowVar _ :: rest => effect_has_div rest
-  | BuiltinEffect n :: rest =>
-      if String.eqb n "div" then true else effect_has_div rest
-  | UserEffect n :: rest =>
-      if String.eqb n "div" then true else effect_has_div rest
-  end.
-
-(* [arg] is strictly smaller than some parameter (or a name already known to be). *)
-Definition is_decreasing_arg (params smaller : list string) (arg : AST) : bool :=
-  let known (n : string) : bool :=
-    orb (string_in_list n params) (string_in_list n smaller)
-  in
-  match strip_span arg with
-  | AstRef n => string_in_list n smaller
-  | AstApp f args =>
-      match strip_span f, map strip_span args with
-      | AstRef op, [AstRef p; AstIntLit k] =>
-          if orb (String.eqb op "int_sub") (String.eqb op "prim__int_sub") then
-            andb (Nat.ltb 0 k) (known p)
-          else false
-      | AstRef op, [AstRef p] =>
-          if orb (String.eqb op "advance") (String.eqb op "prim__list_tail") then
-            known p
-          else false
-      | _, _ => false
-      end
-  | _ => false
-  end.
-
-(* Every self-call passes a strictly smaller argument. A bare use of [fn] is not
-   a decreasing call. Constructor fields of a match on a parameter (or on a
-   name already smaller) count as smaller, as do [let]-bound decreases. *)
-Fixpoint rec_calls_ok (fn : string) (params smaller : list string) (t : AST) {struct t} : bool :=
-  match t with
-  | AstSpan _ inner => rec_calls_ok fn params smaller inner
-  | AstRef n => negb (String.eqb n fn)
-  | AstUniverse _ | AstStringLit _ | AstIntLit _ | AstBoolLit _
-  | AstMeta _ | AstError _ | AstImport _ _ _ _ | AstEnum _ _ _ | AstRecord _ _ _
-  | AstFileImport _ _ =>
-      true
-  | AstTuple elems => forallb (rec_calls_ok fn params smaller) elems
-  | AstBlock stmts tail =>
-      let fix go (sm : list string) (ls : list AST) : bool :=
-        match ls with
-        | [] => rec_calls_ok fn params sm tail
-        | s :: rest =>
-            let sm' :=
-              match strip_span s with
-              | AstLet n v =>
-                  if is_decreasing_arg params sm v then n :: sm else sm
-              | _ => sm
-              end
-            in
-            andb (rec_calls_ok fn params sm s) (go sm' rest)
-        end
-      in go smaller stmts
-  | AstApp f args =>
-      let args_ok := forallb (rec_calls_ok fn params smaller) args in
-      match strip_span f with
-      | AstRef n =>
-          if String.eqb n fn then
-            andb args_ok (existsb (is_decreasing_arg params smaller) args)
-          else andb (rec_calls_ok fn params smaller f) args_ok
-      | _ => andb (rec_calls_ok fn params smaller f) args_ok
-      end
-  | AstImplicitApp f args =>
-      andb (rec_calls_ok fn params smaller f) (forallb (rec_calls_ok fn params smaller) args)
-  | AstLam n ty body =>
-      andb (rec_calls_ok fn params smaller ty)
-        (if String.eqb n fn then true else rec_calls_ok fn params smaller body)
-  | AstPi n ty ret _ =>
-      andb (rec_calls_ok fn params smaller ty)
-        (if String.eqb n fn then true else rec_calls_ok fn params smaller ret)
-  | AstDo e args =>
-      andb (rec_calls_ok fn params smaller e) (forallb (rec_calls_ok fn params smaller) args)
-  | AstHandle e _ hs =>
-      andb (rec_calls_ok fn params smaller e)
-        (forallb (fun p => rec_calls_ok fn params smaller (snd p)) hs)
-  | AstLet _ v | AstVar _ v | AstAssign _ v => rec_calls_ok fn params smaller v
-  | AstBox e _ | AstUnbox e | AstFieldAccess e _ => rec_calls_ok fn params smaller e
-  | AstIf c th el =>
-      andb (rec_calls_ok fn params smaller c)
-        (andb (rec_calls_ok fn params smaller th) (rec_calls_ok fn params smaller el))
-  | AstDef n _ ps ret body _ =>
-      let in_ps := forallb (fun p => rec_calls_ok fn params smaller (snd p)) ps in
-      let in_ret := rec_calls_ok fn params smaller ret in
-      if String.eqb n fn then andb in_ps in_ret
-      else andb in_ps (andb in_ret (rec_calls_ok fn params smaller body))
-  | AstFunTy _ ps ret _ =>
-      andb (forallb (fun p => rec_calls_ok fn params smaller (snd p)) ps)
-        (rec_calls_ok fn params smaller ret)
-  | AstMatch scrut cases =>
-      let scrut_ok := rec_calls_ok fn params smaller scrut in
-      let scrut_dec :=
-        match strip_span scrut with
-        | AstRef n => orb (string_in_list n params) (string_in_list n smaller)
-        | _ => false
-        end
-      in
-      let case_ok :=
-        forallb
-          (fun c =>
-             let sm' :=
-               match fst c with
-               | PatConstructor _ vs => if scrut_dec then app vs smaller else smaller
-               | _ => smaller
-               end
-             in rec_calls_ok fn params sm' (snd c))
-          cases
-      in andb scrut_ok case_ok
-  | AstExtension _ _ tgt meths =>
-      andb (rec_calls_ok fn params smaller tgt) (forallb (rec_calls_ok fn params smaller) meths)
-  | AstModule _ ps seal body =>
-      andb (forallb (fun p => rec_calls_ok fn params smaller (snd p)) ps)
-        (andb (match seal with Some s => rec_calls_ok fn params smaller s | None => true end)
-           (forallb (rec_calls_ok fn params smaller) body))
-  | AstSignature _ decls => forallb (rec_calls_ok fn params smaller) decls
-  | AstFunctorApp f args =>
-      andb (rec_calls_ok fn params smaller f) (forallb (rec_calls_ok fn params smaller) args)
-  | AstModTy exports => forallb (fun p => rec_calls_ok fn params smaller (snd p)) exports
-  | AstSigVal _ _ ps ret _ =>
-      andb (forallb (fun p => rec_calls_ok fn params smaller (snd p)) ps)
-        (rec_calls_ok fn params smaller ret)
-  | AstTypeDecl _ (Some ty) => rec_calls_ok fn params smaller ty
-  | AstTypeDecl _ None => true
-  | AstSigWith s eqs =>
-      andb (rec_calls_ok fn params smaller s)
-        (forallb (fun p => rec_calls_ok fn params smaller (snd p)) eqs)
-  | AstPack m s =>
-      andb (rec_calls_ok fn params smaller m) (rec_calls_ok fn params smaller s)
-  | AstUnpack n s e b =>
-      andb (rec_calls_ok fn params smaller s)
-        (andb (rec_calls_ok fn params smaller e)
-           (if String.eqb n fn then true else rec_calls_ok fn params smaller b))
-  end.
-
-Definition check_terminates (fn : string) (ps : list (string * AST)) (body : AST) : bool :=
-  if negb (free_in fn body) then true
-  else rec_calls_ok fn (map fst ps) [] body.
+(* Termination checking (`effect_has_div`, `check_terminates`,
+   `check_scope_termination`) is provided by [Chester.Termination]. *)
 
 (* Module export views are needed while checking nested module paths. *)
 Fixpoint core_module_exports_decl (d : AST) {struct d} : list (string * AST) :=
@@ -1284,7 +1173,7 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
   | AstIntLit _ => meet_expected IntType expected
   | AstStringLit _ => meet_expected StringType expected
   | AstBoolLit _ => meet_expected BoolType expected
-  | AstUniverse _ => meet_expected TypeUniverse expected
+  | AstUniverse s => meet_expected (AstUniverse (univSort s)) expected
   | AstMeta _ => meet_expected AnyType expected
   | AstError msg => TyErr msg
   | AstTuple elems =>
@@ -1338,6 +1227,25 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
       end
 
   | AstApp func args =>
+      (* Dafny-style explicit termination measure: `decreases(e1, ...)`. *)
+      let is_decreases :=
+        match strip_span func with
+        | AstRef "decreases" => true
+        | _ => false
+        end
+      in
+      if is_decreases then
+        let fix check_meas (as_ : list AST) : TyResult AST :=
+          match as_ with
+          | [] => meet_expected UnitType expected
+          | a :: as' =>
+              match infer_check env a None with
+              | TyOk _ => check_meas as'
+              | TyErr e => TyErr e
+              end
+          end
+        in check_meas args
+      else
       (* Builtin type constructors have fixed arity: [List(T)], [Option(T)],
          [Pair(A, B)], [Result(T, E)]. *)
       let ctor_arity_ok :=
@@ -1426,7 +1334,8 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
                     match ps with
                     | [] => TyErr "too many arguments"
                     | (pn, pty) :: ps' =>
-                        match infer_check env a (Some pty) with
+                        let pty' := snd (peel_mult pty) in
+                        match infer_check env a (Some pty') with
                         | TyOk _ =>
                             let ps'' :=
                               map (fun p => (fst p, subst_ast pn a (snd p))) ps'
@@ -1510,7 +1419,10 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
             match infer_check ((argName, argTy) :: env) retTy None with
             | TyOk retK =>
                 if negb (is_universe_ty retK) then TyErr "Return type of Pi is not a Universe"
-                else meet_expected TypeUniverse expected
+                else
+                  let s1 := sort_of_ast_ty argK in
+                  let s2 := sort_of_ast_ty retK in
+                  meet_expected (AstUniverse (piSort argName s1 s2)) expected
             | TyErr e => TyErr e
             end
       | TyErr e => TyErr e
@@ -1537,6 +1449,9 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
       end
 
   | AstBlock stmts ret_expr =>
+      match check_scope_termination None stmts with
+      | Some err => TyErr err
+      | None =>
       let fix prebind (ls : list AST) (e : TypeEnv) : TypeEnv :=
         match ls with
         | [] => e
@@ -1687,6 +1602,7 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
       | TyOk final_env => infer_check final_env ret_expr expected
       | TyErr e => TyErr e
       end
+      end
 
   | AstLet _ _ => meet_expected UnitType expected
   | AstVar _ value =>
@@ -1724,11 +1640,25 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
       let fix build_env (ps : list (string * AST)) (e : TypeEnv) : TypeEnv :=
         match ps with
         | [] => e
-        | (pname, pty) :: rest => build_env rest ((pname, pty) :: e)
+        | (pname, pty) :: rest => build_env rest ((pname, snd (peel_mult pty)) :: e)
         end
       in
       let fun_ty := AstFunTy type_params params ret_ty effs in
       let body_env := (name, fun_ty) :: build_env params env in
+      (* QTT multiplicity checking (0 erased, 1 linear, ω unrestricted) with
+         Atkey's Γ1 + π Γ2 call-site scaling from [body_env]. *)
+      let fn_mults :=
+        flat_map
+          (fun p =>
+             match strip_span (snd p) with
+             | AstFunTy _ ps _ _ => [(fst p, fn_mults_of_params ps)]
+             | _ => []
+             end)
+          body_env
+      in
+      match check_def_qtt fn_mults params body with
+      | Some qtt_err => TyErr qtt_err
+      | None =>
       (* Structurally decreasing recursion is total. Anything else needs a
          concrete [div] label ([UserEffect] from [/ [div]], or [BuiltinEffect]). *)
       if negb (orb (check_terminates name params body) (effect_has_div effs)) then
@@ -1738,6 +1668,7 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
         | TyOk _ => TyOk fun_ty
         | TyErr e => TyErr e
         end
+      end
 
   | AstMatch expr cases =>
       match infer_check env expr None with
@@ -1878,7 +1809,10 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
             end
         end
       in check_meths meths
-  | AstModule _ _ _ body =>
+  | AstModule mname _ _ body =>
+      match check_scope_termination (Some mname) body with
+      | Some err => TyErr err
+      | None =>
       let fix check_body (e : TypeEnv) (ls : list AST) : TyResult AST :=
         match ls with
         | [] => meet_expected UnitType expected
@@ -1901,6 +1835,7 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
             end
         end
       in check_body env body
+      end
   | AstSignature _ decls =>
       let fix check_decls (e : TypeEnv) (ls : list AST) : TyResult AST :=
         match ls with
@@ -2072,7 +2007,7 @@ Definition check (env : TypeEnv) (expr : AST) (expected : AST) : TyResult unit :
 *)
 Require Import String.
 Definition test_env : TypeEnv := 
-  [ ("Bool"%string, AstUniverse 0);
+  [ ("Bool"%string, AstUniverse SortType0);
     ("true"%string, AstRef "Bool"%string) ].
 
 Definition test_func : AST := 

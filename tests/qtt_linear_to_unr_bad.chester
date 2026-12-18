@@ -1,0 +1,7 @@
+// Passing a linear variable `1 x` to an unrestricted (ω) parameter scales usage
+// by ω * 1 = ω (Atkey's Γ1 + π Γ2 rule) -> must be rejected.
+def unr_use(y: Integer): Integer = int_add(y, y);
+
+def bad_escape(1 x: Integer): Integer = unr_use(x);
+
+def main(): Integer = 0;

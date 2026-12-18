@@ -265,15 +265,19 @@ Fixpoint emit_rocq_stmt (ast : AST) {struct ast} : RocqStmt :=
   | AstBlock stmts ret =>
       RocqDefinition "_block" [] (emit_rocq_expr (AstBlock stmts ret))
   | AstApp func args =>
-      let direct := match func with AstRef n => rocq_direct_call n | _ => false end in
-      let fix map_exprs (ls : list AST) : list RocqExpr :=
-        match ls with
-        | [] => []
-        | x :: xs => emit_rocq_expr x :: map_exprs xs
-        end
-      in
-      RocqDefinition "_app" []
-        (rocq_call_emitted direct (emit_rocq_expr func) (map_exprs args))
+      match func with
+      | AstRef "decreases" => RocqEmpty
+      | _ =>
+          let direct := match func with AstRef n => rocq_direct_call n | _ => false end in
+          let fix map_exprs (ls : list AST) : list RocqExpr :=
+            match ls with
+            | [] => []
+            | x :: xs => emit_rocq_expr x :: map_exprs xs
+            end
+          in
+          RocqDefinition "_app" []
+            (rocq_call_emitted direct (emit_rocq_expr func) (map_exprs args))
+      end
   | AstImplicitApp func _args => RocqDefinition "_app" [] (emit_rocq_expr func)
   | AstLam argName _ body => RocqDefinition "_lam" [] (rocq_call (RocqIdentifier "chester_fun") [RocqLam [argName] (emit_rocq_expr body)])
   | AstFunTy _ _ _ _ => RocqEmpty

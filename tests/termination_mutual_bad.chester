@@ -1,0 +1,5 @@
+// Non-decreasing mutual recursion without `div` must be rejected.
+def ping(x: Integer): Integer / {} = pong(x);
+def pong(x: Integer): Integer / {} = ping(x);
+
+def main(): Integer = 0;

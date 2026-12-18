@@ -1,0 +1,14 @@
+// Argument position swap: arg 1 grows while arg 2 shrinks, failing lexicographic order.
+enum Peano {
+  case Z;
+  case S(p: Peano)
+};
+
+def loop(a: Peano, b: Peano): Integer / {} = {
+  match a {
+    case Z => 0;
+    case S(p) => loop(Peano.S(Peano.S(a)), p)
+  }
+};
+
+def main(): Integer = 0;

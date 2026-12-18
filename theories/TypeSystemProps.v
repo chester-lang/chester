@@ -242,11 +242,30 @@ Proof. reflexivity. Qed.
 Example termination_check_accepts_structural :
   infer_check []
     (AstDef "fact" [] [("n", AstRef "Integer")] (AstRef "Integer")
-       (AstIf (AstApp (AstRef "int_eq") [AstRef "n"; AstIntLit 0])
+       (AstIf (AstApp (AstRef "int_le") [AstRef "n"; AstIntLit 0])
           (AstIntLit 1)
           (AstApp (AstRef "fact")
              [AstApp (AstRef "int_sub") [AstRef "n"; AstIntLit 1]]))
        [])
     None
   = TyOk (AstFunTy [] [("n", AstRef "Integer")] (AstRef "Integer") []).
+Proof. reflexivity. Qed.
+
+Example termination_check_accepts_nat_eq_zero :
+  infer_check []
+    (AstDef "fact_nat" [] [("n", AstRef "Nat")] (AstRef "Nat")
+       (AstIf (AstApp (AstRef "int_eq") [AstRef "n"; AstIntLit 0])
+          (AstIntLit 1)
+          (AstApp (AstRef "fact_nat")
+             [AstApp (AstRef "int_sub") [AstRef "n"; AstIntLit 1]]))
+       [])
+    None
+  = TyOk (AstFunTy [] [("n", AstRef "Nat")] (AstRef "Nat") []).
+Proof. reflexivity. Qed.
+
+Example termination_check_rejects_module_qualified_self_call :
+  check_scope_termination (Some "M")
+    [AstDef "loop" [] [] (AstRef "Integer")
+       (AstApp (AstFieldAccess (AstRef "M") "loop") []) []]
+  = Some "Termination check failed: recursive function 'loop' must declare the 'div' effect"%string.
 Proof. reflexivity. Qed.

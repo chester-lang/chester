@@ -269,6 +269,12 @@ Fixpoint effect_set_of_names (ns : list string) : EffectSet :=
   end.
 
 (** Peel expander encoding `AppCST #effect_row [ret; ListLiteral names]`. *)
+Definition has_explicit_effect_row (ret_ty : CST) : bool :=
+  match ret_ty with
+  | AppCST (Symbol "#effect_row" _) [_; ListLiteral _ _] _ => true
+  | _ => false
+  end.
+
 Definition peel_effect_row_cst (ret_ty : CST) : (CST * EffectSet) :=
   match ret_ty with
   | AppCST (Symbol "#effect_row" _) [inner; ListLiteral names _] _ =>
@@ -704,8 +710,8 @@ Fixpoint unify (fuel : nat) (t1 t2 : AST) {struct fuel} : ElabM unit :=
       | AstPi _ _ _ _, AstFunTy _ p2 r2 e2 =>
           unify fuel' t1' (funty_as_pi p2 r2 e2)
       | AstTuple xs, AstTuple ys => unify_list xs ys
-      | AstUniverse l1, AstUniverse l2 =>
-          if Nat.eqb l1 l2 then ret tt else throw "Type mismatch"
+      | AstUniverse s1, AstUniverse s2 =>
+          if sort_eqb s1 s2 then ret tt else throw "Type mismatch"
       | AstStringLit s1, AstStringLit s2 =>
           if string_dec s1 s2 then ret tt else throw "Type mismatch"
       | AstIntLit n1, AstIntLit n2 =>
@@ -1064,7 +1070,7 @@ Fixpoint types_match_seal (t1 t2 : AST) {struct t1} : bool :=
         | AstRef n1, AstRef n2 => refs_compat n1 n2
         | AstRef n1, _ => String.eqb n1 "Any"
         | _, AstRef n2 => String.eqb n2 "Any"
-        | AstUniverse l1, AstUniverse l2 => Nat.eqb l1 l2
+        | AstUniverse s1, AstUniverse s2 => sort_eqb s1 s2
         | _, _ => false
         end
   end.
@@ -1840,20 +1846,28 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
       ret (AstIf (fst condAst) (fst thenAst) (fst elseAst), snd thenAst)
       
   | DefCST name type_params params ret_ty body span =>
+      let peel_mult_cst (ty : CST) : Multiplicity * CST :=
+        match ty with
+        | AppCST (Symbol "#qtt_0" _) [inner] _ => (MultZero, inner)
+        | AppCST (Symbol "#qtt_1" _) [inner] _ => (MultOne, inner)
+        | other => (MultMany, other)
+        end
+      in
       let fix map_params (ps : list (string * CST)) : ElabM (list (string * AST)) :=
         match ps with
         | [] => ret []
         | (pname, pty) :: rest =>
-            tyAst <- elaborate fuel' env pty (Some TypeUniverse) ;
+            let (m, pty0) := peel_mult_cst pty in
+            tyAst <- elaborate fuel' env pty0 (Some TypeUniverse) ;
             restAst <- map_params rest ;
-            ret ((pname, fst tyAst) :: restAst)
+            ret ((pname, wrap_mult m (fst tyAst)) :: restAst)
         end
       in
       paramsAst <- map_params params ;
       let fix build_env (ps : list (string * AST)) (env0 : TypeEnv) {struct ps} : TypeEnv :=
         match ps with
         | [] => env0
-        | (pname, pty) :: rest => build_env rest (((pname, context span), pty) :: env0)
+        | (pname, pty) :: rest => build_env rest (((pname, context span), snd (peel_mult pty)) :: env0)
         end
       in
       let (ret_cst, decl_effs) := peel_effect_row_cst ret_ty in
@@ -1867,27 +1881,38 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
       body_effs <- get_pending ;
       open_effs <- with_open_row body_effs ;
       let body_term := fst bodyAst in
+      let fn_mults :=
+        flat_map
+          (fun p =>
+             match strip_span (snd p) with
+             | AstFunTy _ ps _ _ => [(fst (fst p), Chester.QTT.fn_mults_of_params ps)]
+             | _ => []
+             end)
+          body_env
+      in
+      match Chester.QTT.check_def_qtt fn_mults paramsAst body_term with
+      | Some qtt_err => throw qtt_err
+      | None =>
       let needs_div :=
         andb (Chester.CoreChecker.free_in name body_term)
-          (negb (Chester.CoreChecker.check_terminates name paramsAst body_term))
+          (negb (Chester.Termination.check_terminates name paramsAst body_term))
       in
       let ensure_div (es : EffectSet) : EffectSet :=
         if needs_div then add_effect (UserEffect "div") es else es
       in
-      match decl_effs with
-      | [] =>
+      if negb (has_explicit_effect_row ret_ty) then
           (* Unannotated: infer [div] for recursion that is not structurally
              decreasing. Callers still see other body effects via pending. *)
           set_pending (merge_effects old_pending body_effs) ;;
           let effs := ensure_div open_effs in
           let fun_ty := AstFunTy type_params paramsAst (fst retAst) effs in
           ret (AstDef name type_params paramsAst (fst retAst) body_term effs, fun_ty)
-      | _ =>
+      else
           (* Annotated: effects are latent on the FunTy only — not performed
              at the definition site. A closed row must mention [div] when the
              body is recursive and not structurally decreasing. *)
           set_pending old_pending ;;
-          if andb needs_div (negb (Chester.CoreChecker.effect_has_div decl_effs)) then
+          if andb needs_div (negb (Chester.Termination.effect_has_div decl_effs)) then
             throw ("Termination check failed: recursive function '" ++ name ++ "' must declare the 'div' effect")
           else if effect_row_subsumes body_effs decl_effs then
             let fun_ty := AstFunTy type_params paramsAst (fst retAst) decl_effs in
@@ -1945,22 +1970,73 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
       ret (AstLam (mangle_name arg_name (context span)) arg_ty (fst bodyAst), arrTy)
 
   | AppCST func args span =>
-      (* Type application Option(T) / Result(T, E) uses (); [] is implicits only. *)
+      (* Type application Option(T) / Result(T, E) uses (); [] is implicits only.
+         Agda-style ordinal-indexed sorts: Type(o), Prop(o), SSet(o). *)
       if is_type_expected expected then
-        funcAst <- elaborate fuel' env func (Some TypeUniverse) ;
-        let fix check_targs (as_ : list CST) : ElabM (list AST) :=
-          match as_ with
-          | [] => ret []
-          | a :: rest =>
-              aAst <- elaborate fuel' env a (Some TypeUniverse) ;
-              restAst <- check_targs rest ;
-              ret (fst aAst :: restAst)
+        let parse_ord (c : CST) : option OrdinalLevel :=
+          match c with
+          | IntegerLiteral s _ => Some (OrdFin (string_to_nat s))
+          | Symbol "omega" _ => Some (OrdOmega 0)
+          | AppCST (Symbol "omega" _) [IntegerLiteral s _] _ =>
+              Some (OrdOmega (string_to_nat s))
+          | AppCST (Symbol "ord_succ" _) [IntegerLiteral s _] _ =>
+              Some (OrdFin (S (string_to_nat s)))
+          | AppCST (Symbol "ord_succ" _) [Symbol x _] _ =>
+              Some (OrdSucc (OrdVar x))
+          | Symbol x _ => Some (OrdVar x)
+          | _ => None
           end
         in
-        argsRes <- check_targs args ;
-        ret (AstApp (fst funcAst) argsRes, TypeUniverse)
+        let opt_sort :=
+          match func, args with
+          | Symbol "Type" _, [o] =>
+              match parse_ord o with
+              | Some ord => Some (SortUniv SortType ord)
+              | None => None
+              end
+          | Symbol "Prop" _, [o] =>
+              match parse_ord o with
+              | Some ord => Some (SortUniv SortProp ord)
+              | None => None
+              end
+          | Symbol "SSet" _, [o] =>
+              match parse_ord o with
+              | Some ord => Some (SortUniv SortSSet ord)
+              | None => None
+              end
+          | _, _ => None
+          end
+        in
+        match opt_sort with
+        | Some s => ret (AstUniverse s, AstUniverse (univSort s))
+        | None =>
+            funcAst <- elaborate fuel' env func (Some TypeUniverse) ;
+            let fix check_targs (as_ : list CST) : ElabM (list AST) :=
+              match as_ with
+              | [] => ret []
+              | a :: rest =>
+                  aAst <- elaborate fuel' env a (Some TypeUniverse) ;
+                  restAst <- check_targs rest ;
+                  ret (fst aAst :: restAst)
+              end
+            in
+            argsRes <- check_targs args ;
+            ret (AstApp (fst funcAst) argsRes, TypeUniverse)
+        end
       else
       match func with
+      | Symbol "decreases" _ =>
+          let fix elab_meas (as_ : list CST) : ElabM (list AST) :=
+            match as_ with
+            | [] => ret []
+            | a :: rest =>
+                aAst <- elaborate fuel' env a None ;
+                restAst <- elab_meas rest ;
+                ret (fst aAst :: restAst)
+            end
+          in
+          argsRes <- elab_meas args ;
+          ret (AstApp (AstRef "decreases") argsRes, AstRef "Unit")
       | FieldAccessCST expr field fsp =>
           exprAst <- elaborate fuel' env expr None ;
           s <- get_state ;
@@ -2142,7 +2218,7 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
                     (* Non-curried: elaborate all explicit args against the param list *)
                     match params with
                     | (pn, arg_ty) :: _rest_params =>
-                        aAst <- elaborate fuel' env a (Some arg_ty) ;
+                        aAst <- elaborate fuel' env a (Some (snd (peel_mult arg_ty))) ;
                         let rest_params' :=
                           map (fun p => (fst p, subst_ast pn (fst aAst) (snd p)))
                             _rest_params
@@ -2208,7 +2284,7 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
                 | AstFunTy _params params ret_ty _ =>
                     match params with
                     | (pn, arg_ty) :: _rest_params =>
-                        aAst <- elaborate fuel' env a (Some arg_ty) ;
+                        aAst <- elaborate fuel' env a (Some (snd (peel_mult arg_ty))) ;
                         let rest_params' :=
                           map (fun p => (fst p, subst_ast pn (fst aAst) (snd p)))
                             _rest_params
@@ -3293,7 +3369,7 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
         | [] => ret []
         | f :: rest =>
             let (fname, fty) := extract_arg_cst f in
-            tyAst <- elaborate fuel' env fty (Some (AstUniverse 0)) ;
+            tyAst <- elaborate fuel' env fty (Some (AstUniverse SortType0)) ;
             restFs <- elab_fs rest ;
             ret ((fname, fst tyAst) :: restFs)
         end
@@ -3351,7 +3427,7 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
         end
       in
       let env_ext := bind_ext_tps tparams env in
-      targetTy_res <- elaborate fuel' env_ext target_ty (Some (AstUniverse 0)) ;
+      targetTy_res <- elaborate fuel' env_ext target_ty (Some (AstUniverse SortType0)) ;
       s <- get_state ;
       match s with
       | mkElabState n sol exts effs caps pending go_pkgs =>

@@ -601,6 +601,62 @@ let%expect_test "termination_bad rejects closed row without div" =
   [%expect
     {| Termination check failed: recursive function 'loop' must declare the 'div' effect |}]
 
+let%expect_test "dafny termination checker accepts bounded, lexicographic, decreases, mutual, ADT, and guarded list recursion" =
+  check_fixture "tests/termination_dafny.chester";
+  [%expect {| tests/termination_dafny.chester ok |}]
+
+let%expect_test "dafny termination rejects unguarded signed integer subtraction" =
+  expect_type_error "tests/termination_neg_int_bad.chester";
+  [%expect
+    {| Termination check failed: recursive function 'loop' must declare the 'div' effect |}]
+
+let%expect_test "dafny termination rejects argument position swap" =
+  expect_type_error "tests/termination_swap_bad.chester";
+  [%expect
+    {| Termination check failed: recursive function 'loop' must declare the 'div' effect |}]
+
+let%expect_test "dafny termination rejects non-decreasing mutual recursion" =
+  expect_type_error "tests/termination_mutual_bad.chester";
+  [%expect
+    {| Core check: Termination check failed: recursive function 'ping' must declare the 'div' effect |}]
+
+let%expect_test "dafny termination rejects module-qualified self-call" =
+  expect_type_error "tests/termination_mod_self_bad.chester";
+  [%expect {| module has no export: loop |}]
+
+let%expect_test "dafny termination rejects unguarded advance on empty list" =
+  expect_type_error "tests/termination_empty_list_bad.chester";
+  [%expect
+    {| Termination check failed: recursive function 'loop' must declare the 'div' effect |}]
+
+let%expect_test "agda ordinal sorts elaborate and core-check" =
+  check_fixture "tests/sort_ordinals.chester";
+  [%expect {| tests/sort_ordinals.chester ok |}]
+
+let%expect_test "qtt linear and erased multiplicities elaborate and core-check" =
+  check_fixture "tests/qtt_linear.chester";
+  [%expect {| tests/qtt_linear.chester ok |}]
+
+let%expect_test "qtt rejects unused linear variable" =
+  expect_type_error "tests/qtt_linear_unused_bad.chester";
+  [%expect {| There are 0 uses of linear name 'x' |}]
+
+let%expect_test "qtt rejects duplicated linear variable" =
+  expect_type_error "tests/qtt_linear_dup_bad.chester";
+  [%expect {| There are 2 or more uses of linear name 'x' |}]
+
+let%expect_test "qtt rejects runtime use of erased variable" =
+  expect_type_error "tests/qtt_erased_use_bad.chester";
+  [%expect {| Erased variable 'n' is not accessible at run time |}]
+
+let%expect_test "qtt rejects pattern match on erased variable" =
+  expect_type_error "tests/qtt_erased_match_bad.chester";
+  [%expect {| Attempt to match on erased argument 'b' |}]
+
+let%expect_test "qtt rejects passing linear variable to unrestricted parameter" =
+  expect_type_error "tests/qtt_linear_to_unr_bad.chester";
+  [%expect {| There are 2 or more uses of linear name 'x' |}]
+
 let%expect_test "fixture modules import" =
   let root = repo_root (Sys.getcwd ()) in
   let main_bin = Filename.concat root "_build/default/bin/main.exe" in

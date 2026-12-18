@@ -1,0 +1,4 @@
+// Linear variable `1 x` is never used -> must be rejected.
+def drop_linear(1 x: Integer): Integer = 0;
+
+def main(): Integer = 0;

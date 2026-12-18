@@ -1,0 +1,4 @@
+// Erased variable `0 n` used at run time -> must be rejected.
+def leak_erased(0 n: Nat): Nat = n;
+
+def main(): Integer = 0;

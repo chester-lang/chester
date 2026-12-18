@@ -18,8 +18,12 @@ Definition go_str_eq (a b : string) : bool :=
 (* Chester surface/elaborated types → Go type strings. Fallback is any. *)
 Fixpoint chester_to_go_type (ty : AST) {struct ty} : string :=
   match ty with
+  | AstApp (AstRef "#qtt_0") [inner] => chester_to_go_type inner
+  | AstApp (AstRef "#qtt_1") [inner] => chester_to_go_type inner
   | AstRef name =>
-      if orb (go_str_eq name "Int") (go_str_eq name "Integer") then "int"
+      if orb (go_str_eq name "Int")
+          (orb (go_str_eq name "Integer")
+            (orb (go_str_eq name "Nat") (go_str_eq name "Ordinal"))) then "int"
       else if go_str_eq name "String" then "string"
       else if orb (go_str_eq name "Bool") (go_str_eq name "Boolean") then "bool"
       else if go_str_eq name "Unit" then go_iface
@@ -683,12 +687,16 @@ with emit_ts_stmt (ast : AST) {struct ast} : TypeScriptStmt :=
         end
       in TsExprStmt (TsIIFE (map_ts_stmt stmts ++ [TsReturn (emit_ts_expr ret)]))
   | AstApp func args => 
-      let fix map_ts_expr (ls : list AST) : list TypeScriptExpr :=
-        match ls with
-        | [] => []
-        | x :: xs => emit_ts_expr x :: map_ts_expr xs
-        end
-      in TsExprStmt (TsCall (emit_ts_expr func) (map_ts_expr args))
+      match func with
+      | AstRef "decreases" => TsExprStmt (TsIdentifier "undefined")
+      | _ =>
+          let fix map_ts_expr (ls : list AST) : list TypeScriptExpr :=
+            match ls with
+            | [] => []
+            | x :: xs => emit_ts_expr x :: map_ts_expr xs
+            end
+          in TsExprStmt (TsCall (emit_ts_expr func) (map_ts_expr args))
+      end
   | AstImplicitApp func _args => TsExprStmt (emit_ts_expr func)  (* type args erased *)
   | AstLam argName argTy body => TsExprStmt (TsArrow [argName] (emit_ts_block body))
   | AstPi argName argTy retTy effs => TsExprStmt (TsIdentifier "any")
@@ -1164,15 +1172,19 @@ with emit_go_stmt (sigs : GoSigEnv) (locals : GoLocalEnv) (ast : AST) {struct as
         end
       in GoExprStmt (GoCall (GoFuncLiteral [] go_iface (map_go_stmt stmts locals ++ [GoReturn (emit_go_expr sigs (fold_locals stmts locals) ret)])) [])
   | AstApp func args =>
-      let direct := go_app_direct locals func in
-      let fix map_go_expr (ls : list AST) : list GoExpr :=
-        match ls with
-        | [] => []
-        | x :: xs => emit_go_expr sigs locals x :: map_go_expr xs
-        end
-      in
-      let raw_args := map_go_expr args in
-      GoExprStmt (go_call_emitted direct (emit_go_expr sigs locals func) (go_call_args sigs locals func raw_args))
+      match func with
+      | AstRef "decreases" => GoBlock []
+      | _ =>
+          let direct := go_app_direct locals func in
+          let fix map_go_expr (ls : list AST) : list GoExpr :=
+            match ls with
+            | [] => []
+            | x :: xs => emit_go_expr sigs locals x :: map_go_expr xs
+            end
+          in
+          let raw_args := map_go_expr args in
+          GoExprStmt (go_call_emitted direct (emit_go_expr sigs locals func) (go_call_args sigs locals func raw_args))
+      end
   | AstImplicitApp func _args => GoExprStmt (emit_go_expr sigs locals func)  (* type args erased *)
   | AstFunTy _tparams _params _ret_ty _effs => GoExprStmt (GoIdentifier "any")
   | AstLam argName argTy body => GoExprStmt (GoFuncLiteral [(argName, go_iface)] go_iface (emit_go_block sigs (go_bind_local locals argName go_iface) body))

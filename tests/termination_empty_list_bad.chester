@@ -1,0 +1,4 @@
+// Unguarded `advance(xs)` on a possibly empty list must be rejected without `div`.
+def loop(xs: List(Integer)): Integer / {} = loop(advance(xs));
+
+def main(): Integer = 0;

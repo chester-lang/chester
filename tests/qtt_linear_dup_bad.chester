@@ -1,0 +1,4 @@
+// Linear variable `1 x` is used twice -> must be rejected.
+def dup_linear(1 x: Integer): Integer = int_add(x, x);
+
+def main(): Integer = 0;
