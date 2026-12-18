@@ -1,8 +1,10 @@
 -Q theories Chester
 theories/CST.v
+theories/Scope.v
 theories/AST.v
 theories/Termination.v
 theories/QTT.v
+theories/Positivity.v
 theories/TypeScriptAST.v
 theories/GoAST.v
 theories/RocqAST.v

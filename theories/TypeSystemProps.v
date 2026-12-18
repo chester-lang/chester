@@ -269,3 +269,19 @@ Example termination_check_rejects_module_qualified_self_call :
        (AstApp (AstFieldAccess (AstRef "M") "loop") []) []]
   = Some "Termination check failed: recursive function 'loop' must declare the 'div' effect"%string.
 Proof. reflexivity. Qed.
+
+(* Capture-avoiding substitution regression (audit §1.3 #1):
+   substituting `x := y` into `\y => (x, y')` must NOT capture free `y'`. *)
+Example subst_avoids_free_var_in_body :
+  subst_ast "x" (AstRef "y")
+    (AstLam "y" (AstRef "Integer") (AstTuple [AstRef "x"; AstRef "y'"]))
+  = AstLam "y''" (AstRef "Integer") (AstTuple [AstRef "y"; AstRef "y'"]).
+Proof. reflexivity. Qed.
+
+(* Block shadowing regression (audit §1.3 #1):
+   `let x = 1; x` must NOT rewrite the shadowed tail `x`. *)
+Example subst_respects_block_let_shadowing :
+  subst_ast "x" (AstIntLit 99)
+    (AstBlock [AstLet "x" (AstIntLit 1)] (AstRef "x"))
+  = AstBlock [AstLet "x" (AstIntLit 1)] (AstRef "x").
+Proof. reflexivity. Qed.

@@ -1,0 +1,12 @@
+// Wrong number of fields in constructor pattern must be rejected.
+enum Box2 {
+  case MkBox2(a: Integer, b: Integer)
+};
+
+def bad_unpack(x: Box2): Integer = {
+  match x {
+    case MkBox2(a, b, c) => a
+  }
+};
+
+def main(): Integer = 0;

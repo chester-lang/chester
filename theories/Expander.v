@@ -6,6 +6,7 @@ From Stdlib Require Import Lia.
 Import ListNotations.
 Open Scope string_scope.
 Require Import Chester.CST.
+Require Import Chester.Scope.
 
 Fixpoint split_at_eq (acc : list CST) (ls : list CST) : option (list CST * list CST) :=
   match ls with
@@ -1722,96 +1723,165 @@ Fixpoint subst_cst (s : list (string * CST)) (c : CST) {struct c} : CST :=
   | _ => c
   end.
 
-Fixpoint apply_macro_cases (cases : list (list string * CST)) (args : list CST) : option CST :=
+(* Flatt (POPL 2016) macro hygiene: stamp every Span in a macro template with a
+   fresh introduction scope [sc] before substituting user arguments. *)
+Definition add_scope_span (sc : ScopeId) (sp : Span) : Span :=
+  mkSpan (file_name sp) (range sp) (scope_add sc (context sp)).
+
+Definition add_scope_pat (sc : ScopeId) (p : PatternCST) : PatternCST :=
+  match p with
+  | PatWildcardCST sp => PatWildcardCST (add_scope_span sc sp)
+  | PatVarCST n sp => PatVarCST n (add_scope_span sc sp)
+  | PatConstructorCST n vs sp => PatConstructorCST n vs (add_scope_span sc sp)
+  end.
+
+Fixpoint add_scope_cst (sc : ScopeId) (c : CST) {struct c} : CST :=
+  let fix on_list (xs : list CST) : list CST :=
+    match xs with
+    | [] => []
+    | x :: xs' => add_scope_cst sc x :: on_list xs'
+    end
+  in
+  let fix on_pairs (ps : list (string * CST)) : list (string * CST) :=
+    match ps with
+    | [] => []
+    | (k, v) :: rest => (k, add_scope_cst sc v) :: on_pairs rest
+    end
+  in
+  let fix on_cases (cs : list (PatternCST * CST)) : list (PatternCST * CST) :=
+    match cs with
+    | [] => []
+    | (p, b) :: rest => (add_scope_pat sc p, add_scope_cst sc b) :: on_cases rest
+    end
+  in
+  match c with
+  | Symbol n sp => Symbol n (add_scope_span sc sp)
+  | StringLiteral v sp => StringLiteral v (add_scope_span sc sp)
+  | IntegerLiteral v sp => IntegerLiteral v (add_scope_span sc sp)
+  | BoolLiteral b sp => BoolLiteral b (add_scope_span sc sp)
+  | CommentCST m sp => CommentCST m (add_scope_span sc sp)
+  | Tuple xs sp => Tuple (on_list xs) (add_scope_span sc sp)
+  | ListLiteral xs sp => ListLiteral (on_list xs) (add_scope_span sc sp)
+  | Block stmts tail sp => Block (on_list stmts) (add_scope_cst sc tail) (add_scope_span sc sp)
+  | SeqOf xs sp => SeqOf (on_list xs) (add_scope_span sc sp)
+  | LetCST n v next sp => LetCST n (add_scope_cst sc v) (add_scope_cst sc next) (add_scope_span sc sp)
+  | VarCST n v next sp => VarCST n (add_scope_cst sc v) (add_scope_cst sc next) (add_scope_span sc sp)
+  | AssignCST n v sp => AssignCST n (add_scope_cst sc v) (add_scope_span sc sp)
+  | IfCST c0 t e sp => IfCST (add_scope_cst sc c0) (add_scope_cst sc t) (add_scope_cst sc e) (add_scope_span sc sp)
+  | DefCST n tps ps rt b sp =>
+      DefCST n tps (on_pairs ps) (add_scope_cst sc rt) (add_scope_cst sc b) (add_scope_span sc sp)
+  | LamCST n ty b sp =>
+      let ty' := match ty with Some t => Some (add_scope_cst sc t) | None => None end in
+      LamCST n ty' (add_scope_cst sc b) (add_scope_span sc sp)
+  | AppCST f args sp => AppCST (add_scope_cst sc f) (on_list args) (add_scope_span sc sp)
+  | ImplicitAppCST f args sp => ImplicitAppCST (add_scope_cst sc f) (on_list args) (add_scope_span sc sp)
+  | FieldAccessCST e f sp => FieldAccessCST (add_scope_cst sc e) f (add_scope_span sc sp)
+  | MatchCST e cases sp => MatchCST (add_scope_cst sc e) (on_cases cases) (add_scope_span sc sp)
+  | DoCST op args sp => DoCST (add_scope_cst sc op) (on_list args) (add_scope_span sc sp)
+  | HandleCST b eff sh ms hs sp => HandleCST (add_scope_cst sc b) eff sh ms (on_list hs) (add_scope_span sc sp)
+  | BoxCST i sp => BoxCST (add_scope_cst sc i) (add_scope_span sc sp)
+  | UnboxCST i sp => UnboxCST (add_scope_cst sc i) (add_scope_span sc sp)
+  | ExtensionCST n tps tgt ms sp => ExtensionCST n tps (add_scope_cst sc tgt) (on_list ms) (add_scope_span sc sp)
+  | ModuleCST n ps seal b sp =>
+      let seal' := match seal with Some s => Some (add_scope_cst sc s) | None => None end in
+      ModuleCST n (on_pairs ps) seal' (on_list b) (add_scope_span sc sp)
+  | FunctorAppCST f args sp => FunctorAppCST (add_scope_cst sc f) (on_list args) (add_scope_span sc sp)
+  | PackCST m s sp => PackCST (add_scope_cst sc m) (add_scope_cst sc s) (add_scope_span sc sp)
+  | UnpackCST n s e b sp =>
+      UnpackCST n (add_scope_cst sc s) (add_scope_cst sc e) (add_scope_cst sc b) (add_scope_span sc sp)
+  | other => other
+  end.
+
+Fixpoint apply_macro_cases (sc : ScopeId) (cases : list (list string * CST)) (args : list CST) : option CST :=
   match cases with
   | [] => None
   | (vars, body) :: rest =>
       match zip_subst vars args with
-      | Some s => Some (subst_cst s body)
-      | None => apply_macro_cases rest args
+      | Some s => Some (subst_cst s (add_scope_cst sc body))
+      | None => apply_macro_cases sc rest args
       end
   end.
 
-Fixpoint apply_macros_fuel (fuel : nat) (env : MacroEnv) (c : CST) {struct fuel} : CST :=
+Fixpoint apply_macros_fuel (fuel : nat) (next_sc : ScopeId) (env : MacroEnv) (c : CST) {struct fuel} : CST :=
   match fuel with
   | 0 => c
   | S fuel' =>
-      let fix on_list (e : MacroEnv) (xs : list CST) : list CST :=
+      let fix on_list (sc : ScopeId) (e : MacroEnv) (xs : list CST) : list CST :=
         match xs with
         | [] => []
-        | x :: xs' => apply_macros_fuel fuel' e x :: on_list e xs'
+        | x :: xs' => apply_macros_fuel fuel' sc e x :: on_list (S sc) e xs'
         end
       in
       match c with
       | AppCST (Symbol name sp) args asp =>
           match lookup_macro name env with
           | Some cases =>
-              match apply_macro_cases cases args with
-              | Some body => apply_macros_fuel fuel' env body
-              | None => AppCST (Symbol name sp) (on_list env args) asp
+              match apply_macro_cases next_sc cases args with
+              | Some body => apply_macros_fuel fuel' (S next_sc) env body
+              | None => AppCST (Symbol name sp) (on_list next_sc env args) asp
               end
-          | None => AppCST (Symbol name sp) (on_list env args) asp
+          | None => AppCST (Symbol name sp) (on_list next_sc env args) asp
           end
       | Block stmts tail sp =>
           let (env', kept) := collect_macros_stmts stmts env in
-          Block (on_list env' kept) (apply_macros_fuel fuel' env' tail) sp
-      | Tuple elems sp => Tuple (on_list env elems) sp
-      | ListLiteral elems sp => ListLiteral (on_list env elems) sp
-      | SeqOf elems sp => SeqOf (on_list env elems) sp
+          Block (on_list next_sc env' kept) (apply_macros_fuel fuel' (next_sc + List.length kept) env' tail) sp
+      | Tuple elems sp => Tuple (on_list next_sc env elems) sp
+      | ListLiteral elems sp => ListLiteral (on_list next_sc env elems) sp
+      | SeqOf elems sp => SeqOf (on_list next_sc env elems) sp
       | LetCST n v next sp =>
-          LetCST n (apply_macros_fuel fuel' env v) (apply_macros_fuel fuel' env next) sp
+          LetCST n (apply_macros_fuel fuel' next_sc env v) (apply_macros_fuel fuel' (S next_sc) env next) sp
       | VarCST n v next sp =>
-          VarCST n (apply_macros_fuel fuel' env v) (apply_macros_fuel fuel' env next) sp
+          VarCST n (apply_macros_fuel fuel' next_sc env v) (apply_macros_fuel fuel' (S next_sc) env next) sp
       | AssignCST n v sp =>
-          AssignCST n (apply_macros_fuel fuel' env v) sp
+          AssignCST n (apply_macros_fuel fuel' next_sc env v) sp
       | AppCST f args asp =>
-          AppCST (apply_macros_fuel fuel' env f) (on_list env args) asp
+          AppCST (apply_macros_fuel fuel' next_sc env f) (on_list (S next_sc) env args) asp
       | ImplicitAppCST f args asp =>
-          ImplicitAppCST (apply_macros_fuel fuel' env f) (on_list env args) asp
+          ImplicitAppCST (apply_macros_fuel fuel' next_sc env f) (on_list (S next_sc) env args) asp
       | IfCST c0 t e sp =>
-          IfCST (apply_macros_fuel fuel' env c0) (apply_macros_fuel fuel' env t)
-            (apply_macros_fuel fuel' env e) sp
+          IfCST (apply_macros_fuel fuel' next_sc env c0) (apply_macros_fuel fuel' (S next_sc) env t)
+            (apply_macros_fuel fuel' (S (S next_sc)) env e) sp
       | DefCST n tps ps rt body sp =>
-          DefCST n tps ps (apply_macros_fuel fuel' env rt)
-            (apply_macros_fuel fuel' env body) sp
+          DefCST n tps ps (apply_macros_fuel fuel' next_sc env rt)
+            (apply_macros_fuel fuel' (S next_sc) env body) sp
       | LamCST n ty body sp =>
           let ty' :=
             match ty with
-            | Some t => Some (apply_macros_fuel fuel' env t)
+            | Some t => Some (apply_macros_fuel fuel' next_sc env t)
             | None => None
             end
           in
-          LamCST n ty' (apply_macros_fuel fuel' env body) sp
-      | FieldAccessCST e f sp => FieldAccessCST (apply_macros_fuel fuel' env e) f sp
+          LamCST n ty' (apply_macros_fuel fuel' (S next_sc) env body) sp
+      | FieldAccessCST e f sp => FieldAccessCST (apply_macros_fuel fuel' next_sc env e) f sp
       | MatchCST e cases sp =>
-          MatchCST (apply_macros_fuel fuel' env e)
-            (map (fun p => (fst p, apply_macros_fuel fuel' env (snd p))) cases) sp
+          MatchCST (apply_macros_fuel fuel' next_sc env e)
+            (map (fun p => (fst p, apply_macros_fuel fuel' (S next_sc) env (snd p))) cases) sp
       | DoCST op args sp =>
-          DoCST (apply_macros_fuel fuel' env op) (on_list env args) sp
+          DoCST (apply_macros_fuel fuel' next_sc env op) (on_list (S next_sc) env args) sp
       | HandleCST body eff shallow multishot hs sp =>
-          HandleCST (apply_macros_fuel fuel' env body) eff shallow multishot
-            (on_list env hs) sp
-      | BoxCST inner sp => BoxCST (apply_macros_fuel fuel' env inner) sp
-      | UnboxCST inner sp => UnboxCST (apply_macros_fuel fuel' env inner) sp
+          HandleCST (apply_macros_fuel fuel' next_sc env body) eff shallow multishot
+            (on_list (S next_sc) env hs) sp
+      | BoxCST inner sp => BoxCST (apply_macros_fuel fuel' next_sc env inner) sp
+      | UnboxCST inner sp => UnboxCST (apply_macros_fuel fuel' next_sc env inner) sp
       | ExtensionCST n tps tgt meths sp =>
-          ExtensionCST n tps (apply_macros_fuel fuel' env tgt) (on_list env meths) sp
+          ExtensionCST n tps (apply_macros_fuel fuel' next_sc env tgt) (on_list (S next_sc) env meths) sp
       | ModuleCST n ps seal body sp =>
           let (env', kept) := collect_macros_stmts body env in
-          ModuleCST n ps seal (on_list env' kept) sp
+          ModuleCST n ps seal (on_list next_sc env' kept) sp
       | FunctorAppCST f args sp =>
-          FunctorAppCST (apply_macros_fuel fuel' env f) (on_list env args) sp
+          FunctorAppCST (apply_macros_fuel fuel' next_sc env f) (on_list (S next_sc) env args) sp
       | PackCST m sig sp =>
-          PackCST (apply_macros_fuel fuel' env m) (apply_macros_fuel fuel' env sig) sp
+          PackCST (apply_macros_fuel fuel' next_sc env m) (apply_macros_fuel fuel' (S next_sc) env sig) sp
       | UnpackCST n sig e body sp =>
-          UnpackCST n (apply_macros_fuel fuel' env sig)
-            (apply_macros_fuel fuel' env e)
-            (apply_macros_fuel fuel' env body) sp
+          UnpackCST n (apply_macros_fuel fuel' next_sc env sig)
+            (apply_macros_fuel fuel' (S next_sc) env e)
+            (apply_macros_fuel fuel' (S (S next_sc)) env body) sp
       | _ => c
       end
   end.
 
 Definition apply_macros (env : MacroEnv) (c : CST) : CST :=
-  apply_macros_fuel (cst_fuel c) env c.
+  apply_macros_fuel (cst_fuel c) 1 env c.
 
 Definition expand_cst_top (expr : CST) : CST :=
   let expanded := fst (expand_cst (cst_fuel expr) [] expr) in

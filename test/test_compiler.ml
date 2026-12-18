@@ -657,6 +657,22 @@ let%expect_test "qtt rejects passing linear variable to unrestricted parameter" 
   expect_type_error "tests/qtt_linear_to_unr_bad.chester";
   [%expect {| There are 2 or more uses of linear name 'x' |}]
 
+let%expect_test "strict positivity rejects negative enum occurrence" =
+  expect_type_error "tests/positivity_bad.chester";
+  [%expect {| Non-strictly-positive occurrence of 'Bad' in constructor 'MkBad' |}]
+
+let%expect_test "user enum match exhaustiveness rejects missing variant" =
+  expect_type_error "tests/enum_exhaustiveness_bad.chester";
+  [%expect {| Core check: Non-exhaustive match: missing Blue |}]
+
+let%expect_test "constructor pattern arity rejects extra fields" =
+  expect_type_error "tests/enum_arity_bad.chester";
+  [%expect {| Core check: Wrong number of fields for constructor: MkBox2 |}]
+
+let%expect_test "unit value () is rejected in type position" =
+  expect_type_error "tests/unit_type_syntax_bad.chester";
+  [%expect {| Unit type must be written 'Unit', not '()' |}]
+
 let%expect_test "fixture modules import" =
   let root = repo_root (Sys.getcwd ()) in
   let main_bin = Filename.concat root "_build/default/bin/main.exe" in

@@ -2,8 +2,9 @@ enum Vector(T) {
   case Nil;
   case Cons(head: T, tail: Vector(T))
 };
-def head[T](v: Vector(T)): T = {
+def head_or[T](v: Vector(T), default: T): T = {
   match v {
+    case Nil => default;
     case Cons(h, t) => h
   }
 }

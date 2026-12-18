@@ -6,6 +6,7 @@ Import ListNotations.
 Require Import Chester.AST.
 Require Export Chester.Termination.
 Require Export Chester.QTT.
+Require Export Chester.Positivity.
 
 (* An environment mapping variable names to their inferred types *)
 Definition TypeEnv := list (string * AST).
@@ -195,15 +196,132 @@ Fixpoint rename_free (old new : string) (t : AST) {struct t} : AST :=
   | AstSpan sp inner => AstSpan sp (rename_free old new inner)
   end.
 
+Fixpoint max_str_len (xs : list string) {struct xs} : nat :=
+  match xs with
+  | [] => 0
+  | s :: rest => PeanoNat.Nat.max (String.length s) (max_str_len rest)
+  end.
+
+Fixpoint repeat_prime (k : nat) {struct k} : string :=
+  match k with
+  | 0 => EmptyString
+  | S k' => append "'" (repeat_prime k')
+  end.
+
+(* Sound fresh-name generator: tries short primed names first, and falls back
+   to `base ++ repeat_prime (S (max_str_len avoid))` which is strictly longer
+   than every string in [avoid] (proved in [fresh_name_not_in_avoid]). *)
 Definition fresh_name (base : string) (avoid : list string) : string :=
   let fix go (cand : string) (rem : list string) {struct rem} : string :=
     match rem with
-    | [] => cand
+    | [] =>
+        if string_in_list cand avoid then
+          append base (repeat_prime (S (max_str_len avoid)))
+        else cand
     | _ :: rest =>
         if string_in_list cand avoid then go (append cand "'") rest else cand
     end
   in
   go (append base "'") avoid.
+
+Lemma repeat_prime_length : forall k, String.length (repeat_prime k) = k.
+Proof. induction k; simpl; [reflexivity | f_equal; exact IHk]. Qed.
+
+Lemma append_length : forall s1 s2,
+  String.length (append s1 s2) = String.length s1 + String.length s2.
+Proof. induction s1; intros; simpl; [reflexivity | f_equal; apply IHs1]. Qed.
+
+Lemma string_in_list_gt_max : forall s xs,
+  max_str_len xs < String.length s -> string_in_list s xs = false.
+Proof.
+  intros s xs. induction xs as [|y rest IH]; simpl; intro Hlt; [reflexivity|].
+  destruct (String.eqb s y) eqn:E.
+  - apply String.eqb_eq in E. subst.
+    exfalso. apply PeanoNat.Nat.max_lub_lt_iff in Hlt as [H1 _].
+    exact (PeanoNat.Nat.lt_irrefl _ H1).
+  - apply IH. apply PeanoNat.Nat.max_lub_lt_iff in Hlt as [_ H2]. exact H2.
+Qed.
+
+Lemma fresh_name_not_in_avoid : forall base avoid,
+  string_in_list (fresh_name base avoid) avoid = false.
+Proof.
+  intros base avoid. unfold fresh_name.
+  assert (Hgo : forall rem cand,
+    string_in_list
+      ((fix go (cand0 : string) (rem0 : list string) {struct rem0} : string :=
+          match rem0 with
+          | [] =>
+              if string_in_list cand0 avoid then
+                append base (repeat_prime (S (max_str_len avoid)))
+              else cand0
+          | _ :: rest =>
+              if string_in_list cand0 avoid then go (append cand0 "'") rest else cand0
+          end) cand rem) avoid = false).
+  { induction rem as [|r rest IH]; intros cand; simpl.
+    - destruct (string_in_list cand avoid) eqn:E; [|exact E].
+      apply string_in_list_gt_max.
+      rewrite append_length. simpl. rewrite repeat_prime_length.
+      rewrite PeanoNat.Nat.add_succ_r.
+      apply PeanoNat.Nat.lt_le_trans with (m := S (max_str_len avoid));
+        [apply PeanoNat.Nat.lt_succ_diag_r | apply le_n_S, PeanoNat.Nat.le_add_l].
+    - destruct (string_in_list cand avoid) eqn:E; [apply IH | exact E]. }
+  apply Hgo.
+Qed.
+
+(* Structurally collect all identifier names occurring in [t] (for capture avoidance). *)
+Fixpoint collect_names_ast (t : AST) {struct t} : list string :=
+  let fix go_list (ls : list AST) : list string :=
+    match ls with
+    | [] => []
+    | x :: xs => app (collect_names_ast x) (go_list xs)
+    end
+  in
+  let fix go_pairs (ps : list (string * AST)) : list string :=
+    match ps with
+    | [] => []
+    | (k, v) :: xs => k :: app (collect_names_ast v) (go_pairs xs)
+    end
+  in
+  let fix go_cases (cs : list (PatternAST * AST)) : list string :=
+    match cs with
+    | [] => []
+    | (_, b) :: xs => app (collect_names_ast b) (go_cases xs)
+    end
+  in
+  match t with
+  | AstRef n => [n]
+  | AstTuple xs => go_list xs
+  | AstBlock ss tail => app (go_list ss) (collect_names_ast tail)
+  | AstApp f args => app (collect_names_ast f) (go_list args)
+  | AstImplicitApp f args => app (collect_names_ast f) (go_list args)
+  | AstLam n ty b => n :: app (collect_names_ast ty) (collect_names_ast b)
+  | AstPi n ty r _ => n :: app (collect_names_ast ty) (collect_names_ast r)
+  | AstDo e args => app (collect_names_ast e) (go_list args)
+  | AstHandle e _ hs => app (collect_names_ast e) (go_pairs hs)
+  | AstLet n v | AstVar n v | AstAssign n v => n :: collect_names_ast v
+  | AstBox e _ | AstUnbox e | AstFieldAccess e _ | AstSpan _ e => collect_names_ast e
+  | AstIf c th el => app (collect_names_ast c) (app (collect_names_ast th) (collect_names_ast el))
+  | AstDef n _ ps ret b _ => n :: app (go_pairs ps) (app (collect_names_ast ret) (collect_names_ast b))
+  | AstFunTy _ ps ret _ => app (go_pairs ps) (collect_names_ast ret)
+  | AstMatch e cs => app (collect_names_ast e) (go_cases cs)
+  | AstExtension _ _ tgt ms => app (collect_names_ast tgt) (go_list ms)
+  | AstModule _ ps seal b =>
+      app (go_pairs ps)
+          (app (match seal with Some s => collect_names_ast s | None => [] end) (go_list b))
+  | AstSignature _ ds => go_list ds
+  | AstFunctorApp f args => app (collect_names_ast f) (go_list args)
+  | AstModTy ex => go_pairs ex
+  | AstSigVal _ _ ps ret _ => app (go_pairs ps) (collect_names_ast ret)
+  | AstTypeDecl _ (Some ty) => collect_names_ast ty
+  | AstSigWith s eqs => app (collect_names_ast s) (go_pairs eqs)
+  | AstPack m s => app (collect_names_ast m) (collect_names_ast s)
+  | AstUnpack n s e b => n :: app (collect_names_ast s) (app (collect_names_ast e) (collect_names_ast b))
+  | _ => []
+  end.
+
+Definition subst_avoid_list (binder : string) (rho : list (string * AST)) (body : AST)
+  : list string :=
+  binder :: app (map fst rho) (app (flat_map (fun p => collect_names_ast (snd p)) rho) (collect_names_ast body)).
 
 Definition pat_bound_names (p : PatternAST) : list string :=
   match p with
@@ -311,7 +429,24 @@ Fixpoint subst_ast_env (rho : list (string * AST)) (body : AST) {struct body} : 
   | AstIntLit n => AstIntLit n
   | AstBoolLit b => AstBoolLit b
   | AstBlock stmts tail =>
-      AstBlock (map (subst_ast_env rho) stmts) (subst_ast_env rho tail)
+      let fix subst_stmts (r : list (string * AST)) (ls : list AST) : list AST * list (string * AST) :=
+        match ls with
+        | [] => ([], r)
+        | s :: rest =>
+            let s' := subst_ast_env r s in
+            let r' :=
+              match s with
+              | AstLet n _ | AstVar n _ | AstSpan _ (AstLet n _) | AstSpan _ (AstVar n _) =>
+                  subst_drop_name n r
+              | _ => r
+              end
+            in
+            let (rest', r_final) := subst_stmts r' rest in
+            (s' :: rest', r_final)
+        end
+      in
+      let (stmts', rho_tail) := subst_stmts rho stmts in
+      AstBlock stmts' (subst_ast_env rho_tail tail)
   | AstApp f args => AstApp (subst_ast_env rho f) (map (subst_ast_env rho) args)
   | AstImplicitApp f args =>
       AstImplicitApp (subst_ast_env rho f) (map (subst_ast_env rho) args)
@@ -319,14 +454,14 @@ Fixpoint subst_ast_env (rho : list (string * AST)) (body : AST) {struct body} : 
       let newTy := subst_ast_env rho argTy in
       let rho' := subst_drop_name argName rho in
       if subst_captures argName rho' then
-        let z := fresh_name argName (argName :: map fst rho') in
+        let z := fresh_name argName (subst_avoid_list argName rho' argBody) in
         AstLam z newTy (subst_ast_env ((argName, AstRef z) :: rho') argBody)
       else AstLam argName newTy (subst_ast_env rho' argBody)
   | AstPi argName argTy retTy effs =>
       let newTy := subst_ast_env rho argTy in
       let rho' := subst_drop_name argName rho in
       if subst_captures argName rho' then
-        let z := fresh_name argName (argName :: map fst rho') in
+        let z := fresh_name argName (subst_avoid_list argName rho' retTy) in
         AstPi z newTy (subst_ast_env ((argName, AstRef z) :: rho') retTy) effs
       else AstPi argName newTy (subst_ast_env rho' retTy) effs
   | AstDo e effs => AstDo (subst_ast_env rho e) (map (subst_ast_env rho) effs)
@@ -461,7 +596,7 @@ Fixpoint subst_ast_env (rho : list (string * AST)) (body : AST) {struct body} : 
       let e' := subst_ast_env rho e in
       let rho' := subst_drop_name n rho in
       if subst_captures n rho' then
-        let z := fresh_name n (n :: map fst rho') in
+        let z := fresh_name n (subst_avoid_list n rho' b) in
         AstUnpack z s' e' (subst_ast_env ((n, AstRef z) :: rho') b)
       else AstUnpack n s' e' (subst_ast_env rho' b)
   | AstFileImport n p => AstFileImport n p
@@ -1029,6 +1164,112 @@ Definition match_missing_builtin_variant
     else if all_in ["Ok"; "Err"] then missing ["Ok"; "Err"]
     else None.
 
+(** Check constructor pattern arity against the scrutinee's [enum] declaration
+    in [env] (avoiding false clashes when two different enums share a constructor
+    name such as [TokenKind.Symbol] vs [CST.Symbol]). *)
+Definition match_ctor_arity_err (env : TypeEnv) (scrut_ty : AST)
+    (cases : list (PatternAST * AST)) : option string :=
+  let ename_opt :=
+    match strip_span (whnf scrut_ty) with
+    | AstRef n => Some n
+    | AstApp f _ =>
+        match strip_span f with
+        | AstRef n => Some n
+        | _ => None
+        end
+    | _ => None
+    end
+  in
+  let variants_opt :=
+    match ename_opt with
+    | Some ename =>
+        match find (fun p => String.eqb (fst p) ("#enum_" ++ ename)%string) env with
+        | Some (_, AstEnum _ _ variants) => Some variants
+        | _ => None
+        end
+    | None => None
+    end
+  in
+  let fix go (cs : list (PatternAST * AST)) {struct cs} : option string :=
+    match cs with
+    | [] => None
+    | (PatConstructor cname vs, _) :: rest =>
+        match variants_opt with
+        | Some variants =>
+            match find (fun v => String.eqb (fst (fst v)) cname) variants with
+            | Some ((_, fields), _) =>
+                if Nat.eqb (List.length vs) (List.length fields) then go rest
+                else Some ("Wrong number of fields for constructor: " ++ cname)%string
+            | None => go rest
+            end
+        | None => go rest
+        end
+    | _ :: rest => go rest
+    end
+  in go cases.
+
+(** Exhaustiveness for user-defined [enum]s registered in [env] as `"#enum_" ++ ename`. *)
+Definition match_missing_user_enum_variant (env : TypeEnv) (scrut_ty : AST)
+    (cases : list (PatternAST * AST)) : option string :=
+  let ename_opt :=
+    match strip_span (whnf scrut_ty) with
+    | AstRef n => Some n
+    | AstApp f _ =>
+        match strip_span f with
+        | AstRef n => Some n
+        | _ => None
+        end
+    | _ => None
+    end
+  in
+  match ename_opt with
+  | None => None
+  | Some ename =>
+      match find (fun p => String.eqb (fst p) ("#enum_" ++ ename)%string) env with
+      | Some (_, AstEnum _ _ variants) =>
+          let vnames := map (fun v => fst (fst v)) variants in
+          let has_catchall :=
+            existsb
+              (fun c =>
+                 match fst c with
+                 | PatWildcard => true
+                 | PatVar n => negb (existsb (String.eqb n) vnames)
+                 | PatConstructor _ _ => false
+                 end)
+              cases
+          in
+          if has_catchall then None
+          else
+            let covered :=
+              flat_map
+                (fun c =>
+                   match fst c with
+                   | PatConstructor n _ => [n]
+                   | PatVar n => if existsb (String.eqb n) vnames then [n] else []
+                   | PatWildcard => []
+                   end)
+                cases
+            in
+            find (fun v => negb (existsb (String.eqb v) covered)) vnames
+      | _ => None
+      end
+  end.
+
+Lemma match_missing_user_enum_wildcard : forall env scrut_ty body rest,
+  match_missing_user_enum_variant env scrut_ty ((PatWildcard, body) :: rest) = None.
+Proof.
+  intros env scrut_ty body rest.
+  unfold match_missing_user_enum_variant.
+  destruct (match strip_span (whnf scrut_ty) with
+            | AstRef n => Some n
+            | AstApp f _ => match strip_span f with AstRef n => Some n | _ => None end
+            | _ => None
+            end); [|reflexivity].
+  destruct (find (fun p => String.eqb (fst p) ("#enum_" ++ s)%string) env)
+    as [[? [| | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | |]]|];
+    try reflexivity.
+Qed.
+
 (** Peel [AstFunTy] params against a curried [AstPi] telescope (struct on params). *)
 Fixpoint funty_pi_compat (params : list (string * AST)) (ret pi : AST) {struct params} : bool :=
   match params with
@@ -1554,7 +1795,7 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
                       bind_ctors vs'
                         ((cname, AstFunTy type_params ps enum_ret []) :: e0)
                   end
-                in prebind xs (bind_ctors variants ((name, TypeUniverse) :: e))
+                in prebind xs (bind_ctors variants (("#enum_" ++ name, AstEnum name type_params variants) :: (name, TypeUniverse) :: e))
             | AstRecord name _ _ => prebind xs ((name, TypeUniverse) :: e)
             | AstExtension _ _ _ meths =>
                 let fix bind_meths (ms : list AST) (e0 : TypeEnv) : TypeEnv :=
@@ -1731,9 +1972,17 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
                 end
             end
           in
-          match match_missing_builtin_variant cases with
-          | Some v => TyErr ("Non-exhaustive match: missing " ++ v)
-          | None => check_cases cases
+          match match_ctor_arity_err env scrut_ty cases with
+          | Some err => TyErr err
+          | None =>
+              match match_missing_builtin_variant cases with
+              | Some v => TyErr ("Non-exhaustive match: missing " ++ v)
+              | None =>
+                  match match_missing_user_enum_variant env scrut_ty cases with
+                  | Some v => TyErr ("Non-exhaustive match: missing " ++ v)
+                  | None => check_cases cases
+                  end
+              end
           end
       | err => err
       end
@@ -1796,7 +2045,11 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
       | TyErr err => TyErr err
       end
 
-  | AstEnum _ _ _ => meet_expected UnitType expected
+  | AstEnum name _ variants =>
+      match check_enum_positivity name variants with
+      | Some err => TyErr err
+      | None => meet_expected UnitType expected
+      end
   | AstRecord _ _ _ => meet_expected UnitType expected
   | AstExtension _ _ _ meths =>
       let fix check_meths (ms : list AST) : TyResult AST :=

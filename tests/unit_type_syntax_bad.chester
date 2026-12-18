@@ -1,0 +1,4 @@
+// `()` is the unit value; in type position it must be written `Unit`.
+def bad(x: ()): Unit = ();
+
+def main(): Integer = 0;

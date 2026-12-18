@@ -7,6 +7,7 @@ From Stdlib Require Import Lia.
 Import ListNotations.
 Open Scope string_scope.
 Require Import Chester.CST.
+Require Import Chester.Scope.
 Require Import Chester.CoreChecker.
 
 Definition digit_char_elab (d : nat) : string :=
@@ -479,15 +480,11 @@ Fixpoint lookup_type (name : string) (ctx : list nat) (env : TypeEnv) : option A
       else lookup_type name ctx rest
   end.
 
-Fixpoint resolve_hygiene (env : TypeEnv) (name : string) (ctx : list nat) : option (AST * list nat) :=
-  match lookup_type name ctx env with
-  | Some res => Some (res, ctx)
-  | None =>
-      match ctx with
-      | nil => None
-      | cons _ ctx' => resolve_hygiene env name ctx'
-      end
-  end.
+(* Flatt (POPL 2016) Sets-of-Scopes hygiene resolution:
+   finds the most specific binding (bname, b_scopes) with b_scopes ⊆ ctx. *)
+Definition resolve_hygiene (env : TypeEnv) (name : string) (ctx : list nat)
+  : option (AST * list nat) :=
+  resolve_scope_set env name ctx.
 
 
 
@@ -2401,6 +2398,10 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
         | f :: rest =>
             let fty :=
               match f with
+              | SeqOf (_ :: Symbol ":" _ :: Tuple [SeqOf [Symbol xn _; Symbol ":" _; arg_ty] _] _ :: Symbol "->" _ :: ret_ty :: []) sp =>
+                  LamCST xn (Some arg_ty) ret_ty sp
+              | SeqOf (_ :: Symbol ":" _ :: arg_ty :: Symbol "->" _ :: ret_ty :: []) sp =>
+                  LamCST "_" (Some arg_ty) ret_ty sp
               | SeqOf (Symbol _ _ :: Symbol ":" _ :: ty :: _) _ => ty
               | SeqOf (_ :: Symbol ":" _ :: ty :: _) _ => ty
               | other => other
@@ -2438,7 +2439,10 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
         end
       in
       variantsAst <- elab_variants variants ;
-      ret (AstEnum name type_params variantsAst, AstRef "Unit")
+      match Chester.Positivity.check_enum_positivity name variantsAst with
+      | Some err => throw err
+      | None => ret (AstEnum name type_params variantsAst, AstRef "Unit")
+      end
 
   | MatchCST expr cases _ =>
       exprAst <- elaborate fuel' env expr None ;
@@ -2510,6 +2514,9 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
       ret (AstMatch (fst exprAst) (fst casesRes), snd casesRes)
 
   | Tuple elems _ =>
+      if andb (is_type_expected expected) (Nat.eqb (List.length elems) 0) then
+        throw "Unit type must be written 'Unit', not '()'"
+      else
       let fix elab_elems (es : list CST) : ElabM (list AST * AST) :=
         match es with
         | [] => ret ([], AstRef "Unit")

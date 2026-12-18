@@ -1,0 +1,6 @@
+// Non-strictly-positive inductive type must be rejected.
+enum Bad {
+  case MkBad(f: (x: Bad) -> Integer)
+};
+
+def main(): Integer = 0;

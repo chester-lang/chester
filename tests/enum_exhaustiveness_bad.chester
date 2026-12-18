@@ -1,0 +1,15 @@
+// Non-exhaustive match on user-defined enum must be rejected.
+enum Color {
+  case Red;
+  case Green;
+  case Blue
+};
+
+def code(c: Color): Integer = {
+  match c {
+    case Red => 1;
+    case Green => 2
+  }
+};
+
+def main(): Integer = 0;
