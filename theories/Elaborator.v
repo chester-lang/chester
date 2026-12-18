@@ -2,39 +2,77 @@ From Stdlib Require Import Ascii.
 From Stdlib Require Import Strings.String.
 From Stdlib Require Import List.
 From Stdlib Require Import PeanoNat.
+From Stdlib Require Import Arith.Wf_nat.
+From Stdlib Require Import Lia.
 Import ListNotations.
 Open Scope string_scope.
 Require Import Chester.CST.
 Require Import Chester.CoreChecker.
 
-Require Import String.
+Definition digit_char_elab (d : nat) : string :=
+  match d with
+  | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4"
+  | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | _ => "9"
+  end.
+
+Lemma elab_div10_lt_S : forall k, Nat.div (S k) 10 < S k.
+Proof.
+  intro k. apply Nat.div_lt; lia.
+Qed.
+
+Fixpoint string_of_nat_acc (n : nat) (H : Acc lt n) (acc : string) {struct H} : string :=
+  match n as n0 return (n = n0 -> string) with
+  | 0 => fun _ => acc
+  | S k => fun Heq =>
+      string_of_nat_acc (Nat.div (S k) 10)
+        (Acc_inv H (eq_rect_r (fun m => Nat.div (S k) 10 < m) (elab_div10_lt_S k) Heq))
+        (digit_char_elab (Nat.modulo (S k) 10) ++ acc)
+  end eq_refl.
+
+Lemma string_of_nat_acc_pirrel : forall n (H1 H2 : Acc lt n) acc,
+  string_of_nat_acc n H1 acc = string_of_nat_acc n H2 acc.
+Proof.
+  fix IH 2. intros n [H1] [H2] acc.
+  destruct n as [|k]; [reflexivity|].
+  simpl. apply IH.
+Qed.
+
+Definition string_of_nat_aux (n : nat) (acc : string) : string :=
+  string_of_nat_acc n (Wf_nat.lt_wf n) acc.
+
+Lemma string_of_nat_aux_unfold : forall n acc,
+  string_of_nat_aux n acc =
+  match n with
+  | 0 => acc
+  | S k => string_of_nat_aux (Nat.div (S k) 10) (digit_char_elab (Nat.modulo (S k) 10) ++ acc)
+  end.
+Proof.
+  intros n acc. unfold string_of_nat_aux at 1.
+  destruct (Wf_nat.lt_wf n) as [H].
+  destruct n as [|k]; [reflexivity|].
+  cbn [string_of_nat_acc]. unfold string_of_nat_aux.
+  apply string_of_nat_acc_pirrel.
+Qed.
 
 Definition string_of_nat (n : nat) : string :=
-  let digit_char (d : nat) : string :=
-    match d with
-    | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4"
-    | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | _ => "9"
-    end
-  in
-  let fix go (fuel value : nat) (acc : string) : string :=
-    match fuel with
-    | 0 => acc
-    | S fuel' =>
-        if Nat.eqb value 0 then acc
-        else go fuel' (Nat.div value 10)
-          (digit_char (Nat.modulo value 10) ++ acc)
-    end
-  in
-  if Nat.eqb n 0 then "0" else go (S (Nat.log2 n)) n "".
+  if Nat.eqb n 0 then "0" else string_of_nat_aux n "".
 
 Example string_of_nat_zero : string_of_nat 0 = "0"%string.
 Proof. reflexivity. Qed.
 
 Example string_of_nat_multi_digit : string_of_nat 10 = "10"%string.
-Proof. reflexivity. Qed.
+Proof.
+  unfold string_of_nat. simpl.
+  repeat (rewrite string_of_nat_aux_unfold; simpl).
+  reflexivity.
+Qed.
 
 Example string_of_nat_larger : string_of_nat 12345 = "12345"%string.
-Proof. reflexivity. Qed.
+Proof.
+  unfold string_of_nat. simpl.
+  repeat (rewrite string_of_nat_aux_unfold; simpl).
+  reflexivity.
+Qed.
 
 Definition digit_value (c : ascii) : option nat :=
   match c with
@@ -1032,16 +1070,14 @@ Fixpoint types_match_seal (t1 t2 : AST) {struct t1} : bool :=
   end.
 
 (** Peel leading Pi/FunTy argument types for constructor pattern binders. *)
-Fixpoint ctor_arg_tys (fuel : nat) (ty : AST) (n : nat) {struct fuel}
-  : list AST :=
-  match fuel, n with
-  | 0, _ => []
-  | _, 0 => []
-  | S fuel', S n' =>
+Fixpoint ctor_arg_tys (ty : AST) (n : nat) {struct n} : list AST :=
+  match n with
+  | 0 => []
+  | S n' =>
       match strip_span (whnf ty) with
-      | AstPi _ a r _ => a :: ctor_arg_tys fuel' r n'
+      | AstPi _ a r _ => a :: ctor_arg_tys r n'
       | AstFunTy _ ((_, a) :: ps) r e =>
-          a :: ctor_arg_tys fuel' (AstFunTy [] ps r e) n'
+          a :: ctor_arg_tys (AstFunTy [] ps r e) n'
       | _ =>
           (* Unknown ctor shape: remaining binders get [Any]. *)
           let fix fill (k : nat) : list AST :=
@@ -1055,114 +1091,91 @@ Fixpoint ctor_arg_tys (fuel : nat) (ty : AST) (n : nat) {struct fuel}
 
 (** Collect impl type-component definitions for seal matching:
     signature [type t] / [type t = _] checked against [full]'s concrete def. *)
-Fixpoint seal_type_substs_fuel (fuel : nat) (sig_decls : list AST)
-    (full : list (string * AST)) {struct fuel} : list (string * AST) :=
-  match fuel with
-  | 0 => []
-  | S fuel' =>
-      match sig_decls with
-      | [] => []
-      | AstTypeDecl n _ :: rest =>
+Fixpoint seal_type_substs (sig_decls : list AST)
+    (full : list (string * AST)) {struct sig_decls} : list (string * AST) :=
+  match sig_decls with
+  | [] => []
+  | d :: rest =>
+      match strip_span d with
+      | AstTypeDecl n _ =>
           match find (fun p => String.eqb (fst p) n) full with
           | Some (_, AstTypeDecl _ (Some def)) =>
-              (n, def) :: seal_type_substs_fuel fuel' rest full
-          | _ => seal_type_substs_fuel fuel' rest full
+              (n, def) :: seal_type_substs rest full
+          | _ => seal_type_substs rest full
           end
-      | AstSpan _ inner :: rest =>
-          seal_type_substs_fuel fuel' (inner :: rest) full
-      | _ :: rest => seal_type_substs_fuel fuel' rest full
+      | _ => seal_type_substs rest full
       end
   end.
 
-Definition seal_type_substs (sig_decls : list AST) (full : list (string * AST))
-  : list (string * AST) :=
-  seal_type_substs_fuel
-    (Nat.mul (S (fold_left (fun n d => n + ast_size d) sig_decls 0)) 2)
-    sig_decls full.
-
-Fixpoint apply_seal_subst_fuel (fuel : nat) (subs : list (string * AST)) (t : AST)
-  {struct fuel} : AST :=
-  match fuel with
-  | 0 => t
-  | S fuel' =>
-      match t with
-      | AstRef n =>
-          match find (fun p => String.eqb (fst p) n) subs with
-          | Some (_, def) => def
-          | None => t
-          end
-      | AstFunTy tps params ret effs =>
-          let fix go (ps : list (string * AST)) (s : list (string * AST))
-              : list (string * AST) * AST :=
-            match ps with
-            | [] => ([], apply_seal_subst_fuel fuel' s ret)
-            | (pn, pty) :: rest =>
-                let pty' := apply_seal_subst_fuel fuel' s pty in
-                let s' :=
-                  filter (fun p => negb (String.eqb (fst p) pn)) s
-                in
-                let (ps2, r2) := go rest s' in
-                ((pn, pty') :: ps2, r2)
-            end
-          in
-          let (ps', r') := go params subs in
-          AstFunTy tps ps' r' effs
-      | AstPi n a r e =>
-          let a' := apply_seal_subst_fuel fuel' subs a in
-          let subs' :=
-            filter (fun p => negb (String.eqb (fst p) n)) subs
-          in
-          AstPi n a' (apply_seal_subst_fuel fuel' subs' r) e
-      | AstApp f args =>
-          AstApp (apply_seal_subst_fuel fuel' subs f)
-            (map (apply_seal_subst_fuel fuel' subs) args)
-      | AstTuple xs => AstTuple (map (apply_seal_subst_fuel fuel' subs) xs)
-      | AstSpan sp i => AstSpan sp (apply_seal_subst_fuel fuel' subs i)
-      | AstTypeDecl n (Some ty) =>
-          AstTypeDecl n (Some (apply_seal_subst_fuel fuel' subs ty))
-      | AstModTy ex =>
-          AstModTy
-            (map (fun p => (fst p, apply_seal_subst_fuel fuel' subs (snd p))) ex)
-      | other => other
+Fixpoint apply_seal_subst (subs : list (string * AST)) (t : AST)
+  {struct t} : AST :=
+  match t with
+  | AstRef n =>
+      match find (fun p => String.eqb (fst p) n) subs with
+      | Some (_, def) => def
+      | None => t
       end
+  | AstFunTy tps params ret effs =>
+      let fix go (ps : list (string * AST)) (s : list (string * AST))
+          : list (string * AST) * AST :=
+        match ps with
+        | [] => ([], apply_seal_subst s ret)
+        | (pn, pty) :: rest =>
+            let pty' := apply_seal_subst s pty in
+            let s' :=
+              filter (fun p => negb (String.eqb (fst p) pn)) s
+            in
+            let (ps2, r2) := go rest s' in
+            ((pn, pty') :: ps2, r2)
+        end
+      in
+      let (ps', r') := go params subs in
+      AstFunTy tps ps' r' effs
+  | AstPi n a r e =>
+      let a' := apply_seal_subst subs a in
+      let subs' :=
+        filter (fun p => negb (String.eqb (fst p) n)) subs
+      in
+      AstPi n a' (apply_seal_subst subs' r) e
+  | AstApp f args =>
+      AstApp (apply_seal_subst subs f)
+        (map (apply_seal_subst subs) args)
+  | AstTuple xs => AstTuple (map (apply_seal_subst subs) xs)
+  | AstSpan sp i => AstSpan sp (apply_seal_subst subs i)
+  | AstTypeDecl n (Some ty) =>
+      AstTypeDecl n (Some (apply_seal_subst subs ty))
+  | AstModTy ex =>
+      AstModTy
+        (map (fun p => (fst p, apply_seal_subst subs (snd p))) ex)
+  | other => other
   end.
-
-Definition apply_seal_subst (subs : list (string * AST)) (t : AST) : AST :=
-  apply_seal_subst_fuel (S (ast_size t)) subs t.
 
 Definition apply_seal_subst_params (subs : list (string * AST))
     (params : list (string * AST)) : list (string * AST) :=
   map (fun p => (fst p, apply_seal_subst subs (snd p))) params.
 
 (** Substitute [AstRef n] for sharing equations (with-type enrichment). *)
-Fixpoint apply_eq_subst_fuel (fuel : nat) (eqs : list (string * AST)) (t : AST)
-  {struct fuel} : AST :=
-  match fuel with
-  | 0 => t
-  | S fuel' =>
-      match t with
-      | AstRef n =>
-          match find (fun p => String.eqb (fst p) n) eqs with
-          | Some (_, ty) => ty
-          | None => t
-          end
-      | AstFunTy tps params ret effs =>
-          AstFunTy tps
-            (map (fun p => (fst p, apply_eq_subst_fuel fuel' eqs (snd p))) params)
-            (apply_eq_subst_fuel fuel' eqs ret) effs
-      | AstPi n a r e =>
-          AstPi n (apply_eq_subst_fuel fuel' eqs a)
-            (apply_eq_subst_fuel fuel' eqs r) e
-      | AstApp f args =>
-          AstApp (apply_eq_subst_fuel fuel' eqs f)
-            (map (apply_eq_subst_fuel fuel' eqs) args)
-      | AstSpan sp i => AstSpan sp (apply_eq_subst_fuel fuel' eqs i)
-      | other => other
+Fixpoint apply_eq_subst (eqs : list (string * AST)) (t : AST)
+  {struct t} : AST :=
+  match t with
+  | AstRef n =>
+      match find (fun p => String.eqb (fst p) n) eqs with
+      | Some (_, ty) => ty
+      | None => t
       end
+  | AstFunTy tps params ret effs =>
+      AstFunTy tps
+        (map (fun p => (fst p, apply_eq_subst eqs (snd p))) params)
+        (apply_eq_subst eqs ret) effs
+  | AstPi n a r e =>
+      AstPi n (apply_eq_subst eqs a)
+        (apply_eq_subst eqs r) e
+  | AstApp f args =>
+      AstApp (apply_eq_subst eqs f)
+        (map (apply_eq_subst eqs) args)
+  | AstSpan sp i => AstSpan sp (apply_eq_subst eqs i)
+  | other => other
   end.
-
-Definition apply_eq_subst (eqs : list (string * AST)) (t : AST) : AST :=
-  apply_eq_subst_fuel (S (ast_size t)) eqs t.
 
 (** Apply `with type t = T` sharing equations to signature decls.
     Rewrites type components and substitutes into value member types. *)
@@ -1199,25 +1212,30 @@ Fixpoint apply_sig_with (base : AST) (eqs : list (string * AST)) {struct base}
   | other => AstSigWith other eqs
   end.
 
-(** Flatten spans / `with type` enrichments before sealing (fuel from AST size). *)
-Fixpoint flatten_sig_decls (fuel : nat) (ds : list AST) : list AST :=
-  match fuel with
-  | 0 => ds
-  | S fuel' =>
-      match ds with
-      | [] => []
-      | AstSpan _ inner :: rest => flatten_sig_decls fuel' (inner :: rest)
-      | AstSigWith base eqs :: rest =>
-          match apply_sig_with base eqs with
-          | AstSignature _ decls => flatten_sig_decls fuel' (app decls rest)
-          | other => other :: flatten_sig_decls fuel' rest
-          end
-      | x :: rest => x :: flatten_sig_decls fuel' rest
-      end
+(** Flatten spans / `with type` enrichments before sealing (structurally recursive). *)
+Fixpoint flatten_sig_decl (d : AST) {struct d} : list AST :=
+  let fix flat_list (ls : list AST) : list AST :=
+    match ls with
+    | [] => []
+    | x :: xs => app (flatten_sig_decl x) (flat_list xs)
+    end
+  in
+  match d with
+  | AstSpan _ inner => flatten_sig_decl inner
+  | AstSigWith base eqs =>
+      let fix go_with (b : AST) (es : list (string * AST)) {struct b} : list AST :=
+        match b with
+        | AstSignature _ decls => apply_type_eqs (flat_list decls) es
+        | AstSigWith b2 es2 => go_with b2 (app es2 es)
+        | AstSpan _ inner => go_with inner es
+        | other => [AstSigWith other es]
+        end
+      in go_with base eqs
+  | other => [other]
   end.
 
-Definition sig_decls_fuel (ds : list AST) : nat :=
-  Nat.mul (S (fold_left (fun n d => n + ast_size d) ds 0)) 4.
+Definition flatten_sig_decls (ds : list AST) : list AST :=
+  flat_map flatten_sig_decl ds.
 
 Fixpoint seal_params_ok (a b : list (string * AST)) : bool :=
   match a, b with
@@ -1277,32 +1295,71 @@ Definition seal_sigval_member (opaque : bool) (n : string) (tps : list string)
   | None => inl ("signature requires missing value: " ++ n)
   end.
 
-(** Seal exports against signature specs. Missing required members are an error
-    (returned as inl err); opaque abstracts type components; value specs require
-    implementation effects ⊆ declared signature effects and matching param/ret types.
-    [subs] is the type-component substitution built from [full] (see [seal_type_substs]). *)
-Fixpoint seal_exports_check_flat_fuel (fuel : nat) (opaque : bool) (full : list (string * AST))
-    (subs : list (string * AST))
-    (sig_decls : list AST) : sum string (list (string * AST)) :=
-  match fuel with
-  | 0 => inl "seal export check out of fuel"
-  | S fuel' =>
-  match sig_decls with
-  | [] => inr []
-  | AstSigVal n tps params ret effs :: rest =>
-      seal_sigval_member opaque n tps params ret effs subs
+(** Seal exports against signature specs (structurally recursive on each decl).
+    Missing required members are an error (returned as inl err); opaque abstracts
+    type components; value specs require implementation effects ⊆ declared
+    signature effects and matching param/ret types. *)
+Fixpoint seal_exports_check_decl (opaque : bool) (full : list (string * AST))
+    (subs eqs : list (string * AST)) (d : AST) {struct d}
+  : sum string (list (string * AST)) :=
+  let fix check_list (f s e : list (string * AST)) (ds : list AST)
+      : sum string (list (string * AST)) :=
+    match ds with
+    | [] => inr []
+    | x :: xs =>
+        match seal_exports_check_decl opaque f s e x with
+        | inl err => inl err
+        | inr ys =>
+            match check_list f s e xs with
+            | inl err => inl err
+            | inr zs => inr (app ys zs)
+            end
+        end
+    end
+  in
+  let fix check_modty (ps : list (string * AST))
+      : sum string (list (string * AST)) :=
+    match ps with
+    | [] => inr []
+    | (n, ty) :: xs =>
+        seal_sigval_member opaque n [] [] ty [] subs
+          (find (fun p => String.eqb (fst p) n) full)
+          (check_modty xs)
+    end
+  in
+  match d with
+  | AstSigVal n tps params ret effs =>
+      let params0 :=
+        match eqs with
+        | [] => params
+        | _ => map (fun p => (fst p, apply_eq_subst eqs (snd p))) params
+        end
+      in
+      let ret0 :=
+        match eqs with
+        | [] => ret
+        | _ => apply_eq_subst eqs ret
+        end
+      in
+      seal_sigval_member opaque n tps params0 ret0 effs subs
         (find (fun p => String.eqb (fst p) n) full)
-        (seal_exports_check_flat_fuel fuel' opaque full subs rest)
-  | AstDef n _ _ _ _ _ :: rest =>
+        (inr [])
+  | AstDef n _ _ _ _ _ =>
       match find (fun p => String.eqb (fst p) n) full with
-      | Some p =>
-          match seal_exports_check_flat_fuel fuel' opaque full subs rest with
-          | inl err => inl err
-          | inr xs => inr (p :: xs)
-          end
+      | Some p => inr [p]
       | None => inl ("signature requires missing value: " ++ n)
       end
-  | AstTypeDecl n opt_sig :: rest =>
+  | AstTypeDecl n opt_sig0 =>
+      let opt_sig :=
+        match eqs with
+        | [] => opt_sig0
+        | _ =>
+            match find (fun p => String.eqb (fst p) n) eqs with
+            | Some (_, ty) => Some ty
+            | None => opt_sig0
+            end
+        end
+      in
       match find (fun p => String.eqb (fst p) n) full with
       | Some (_, AstTypeDecl _ opt_impl) =>
           let manifest_ok :=
@@ -1316,8 +1373,6 @@ Fixpoint seal_exports_check_flat_fuel (fuel : nat) (opaque : bool) (full : list 
           if negb manifest_ok then
             inl ("manifest type mismatch for: " ++ n)
           else
-            (* Manifest signature types stay visible under opaque sealing
-               (SML-style); only abstract [type t] is hidden. *)
             let exported :=
               match opt_sig with
               | Some sig_ty =>
@@ -1327,84 +1382,66 @@ Fixpoint seal_exports_check_flat_fuel (fuel : nat) (opaque : bool) (full : list 
                   else AstTypeDecl n opt_impl
               end
             in
-            match seal_exports_check_flat_fuel fuel' opaque full subs rest with
-            | inl err => inl err
-            | inr xs => inr ((n, exported) :: xs)
-            end
+            inr [(n, exported)]
       | Some _ =>
           inl ("signature type component is not a type: " ++ n)
       | None => inl ("signature requires missing type: " ++ n)
       end
-  | AstModule n params _ body_spec :: rest =>
+  | AstModule n _ _ body_spec =>
       match find (fun p => String.eqb (fst p) n) full with
       | Some (_, AstModTy impl_ex) =>
-          match seal_exports_check_flat_fuel fuel' opaque impl_ex
-                  (seal_type_substs body_spec impl_ex) body_spec with
+          match check_list impl_ex (seal_type_substs body_spec impl_ex) [] body_spec with
           | inl err =>
               inl ("nested module signature mismatch for " ++ n ++ ": " ++ err)
-          | inr nested_ex =>
-              match seal_exports_check_flat_fuel fuel' opaque full subs rest with
-              | inl err => inl err
-              | inr xs => inr ((n, AstModTy nested_ex) :: xs)
-              end
+          | inr nested_ex => inr [(n, AstModTy nested_ex)]
           end
       | Some _ => inl ("signature module component is not a module: " ++ n)
       | None => inl ("signature requires missing module: " ++ n)
       end
-  | AstSignature _ decls :: rest =>
-      match seal_exports_check_flat_fuel fuel' opaque full subs decls with
-      | inl err => inl err
-      | inr xs =>
-          match seal_exports_check_flat_fuel fuel' opaque full subs rest with
-          | inl err => inl err
-          | inr ys => inr (app xs ys)
-          end
-      end
-  | AstRef n :: _ =>
+  | AstSignature _ decls =>
+      check_list full subs eqs decls
+  | AstRef n =>
       inl ("signature reference not resolved under sealing: " ++ n)
-  | AstSigWith base eqs :: rest =>
-      match apply_sig_with base eqs with
-      | AstSignature _ decls =>
-          match seal_exports_check_flat_fuel fuel' opaque full subs decls with
-          | inl err => inl err
-          | inr xs =>
-              match seal_exports_check_flat_fuel fuel' opaque full subs rest with
-              | inl err => inl err
-              | inr ys => inr (app xs ys)
-              end
-          end
-      | _ => inl "invalid signature enrichment under sealing"
-      end
-  | AstModTy ex :: rest =>
-      let fix fake_decls (ps : list (string * AST)) : list AST :=
-        match ps with
-        | [] => []
-        | (n, ty) :: xs => AstSigVal n [] [] ty [] :: fake_decls xs
+  | AstSigWith base eqs2 =>
+      let fix go_with (b : AST) (es : list (string * AST)) {struct b}
+          : sum string (list (string * AST)) :=
+        match b with
+        | AstSignature _ decls => check_list full subs es decls
+        | AstSigWith b2 es2 => go_with b2 (app es2 es)
+        | AstSpan _ inner => go_with inner es
+        | _ => inl "invalid signature enrichment under sealing"
         end
-      in
-      match seal_exports_check_flat_fuel fuel' opaque full subs (fake_decls ex) with
-      | inl err => inl err
-      | inr xs =>
-          match seal_exports_check_flat_fuel fuel' opaque full subs rest with
-          | inl err => inl err
-          | inr ys => inr (app xs ys)
-          end
-      end
-  | _ :: _ =>
+      in go_with base (app eqs2 eqs)
+  | AstModTy ex =>
+      check_modty ex
+  | _ =>
       (* Spans / with-type should already be flattened; do not re-cons. *)
       inl "invalid signature declaration under sealing"
-  end
   end.
 
-Definition seal_exports_check_flat (opaque : bool) (full : list (string * AST))
-    (subs : list (string * AST)) (sig_decls : list AST)
+Fixpoint seal_exports_check_flat (opaque : bool) (full : list (string * AST))
+    (subs : list (string * AST)) (sig_decls : list AST) {struct sig_decls}
   : sum string (list (string * AST)) :=
-  let fuel := S (fold_left (fun n d => n + ast_size d) sig_decls 0) in
-  seal_exports_check_flat_fuel fuel opaque full subs sig_decls.
+  match sig_decls with
+  | [] => inr []
+  | AstSigVal n tps params ret effs :: rest =>
+      seal_sigval_member opaque n tps params ret effs subs
+        (find (fun p => String.eqb (fst p) n) full)
+        (seal_exports_check_flat opaque full subs rest)
+  | d :: rest =>
+      match seal_exports_check_decl opaque full subs [] d with
+      | inl err => inl err
+      | inr xs =>
+          match seal_exports_check_flat opaque full subs rest with
+          | inl err => inl err
+          | inr ys => inr (app xs ys)
+          end
+      end
+  end.
 
 Definition seal_exports_check (opaque : bool) (full : list (string * AST))
     (sig_decls : list AST) : sum string (list (string * AST)) :=
-  let flat := flatten_sig_decls (sig_decls_fuel sig_decls) sig_decls in
+  let flat := flatten_sig_decls sig_decls in
   let subs := seal_type_substs flat full in
   seal_exports_check_flat opaque full subs flat.
 
@@ -2364,9 +2401,7 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
               | AstFunTy _ params _ _ =>
                   map snd (firstn (List.length vars) params)
               | _ =>
-                  ctor_arg_tys
-                    (S (Nat.add (ast_size ctor_tyZ) (List.length vars)))
-                    ctor_tyZ (List.length vars)
+                  ctor_arg_tys ctor_tyZ (List.length vars)
               end
             in
             let fix add_vars (vs : list string) (tys : list AST) (e : TypeEnv)
@@ -2649,7 +2684,7 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
         | [AstSigWith base eqs] =>
             match apply_sig_with base eqs with
             | AstSignature _ decls =>
-                flatten_sig_decls (sig_decls_fuel decls) decls
+                flatten_sig_decls decls
             | _ => sig_ast
             end
         | _ => sig_ast
@@ -2691,7 +2726,7 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
       let flat_decls :=
         match sig_view with
         | AstSignature _ decls =>
-            flatten_sig_decls (sig_decls_fuel decls) decls
+            flatten_sig_decls decls
         | _ => []
         end
       in

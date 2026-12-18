@@ -1,5 +1,8 @@
 From Stdlib Require Import Strings.String.
 From Stdlib Require Import List.
+From Stdlib Require Import Arith.PeanoNat.
+From Stdlib Require Import Arith.Wf_nat.
+From Stdlib Require Import Lia.
 Import ListNotations.
 Open Scope string_scope.
 Require Import Chester.CST.
@@ -111,51 +114,73 @@ Definition parse_primary (elems : list CST) : option (CST * list CST) :=
   | [] => None
   end.
 
-Fixpoint parse_infix_loop (fuel : nat) (op_env : OpEnv) (lhs : CST) (elems : list CST) (min_prec : nat)
-  (span : Span) : option (CST * list CST) :=
-  match fuel with
-  | 0 => Some (lhs, elems)
-  | S fuel' =>
-      match elems with
-      | Symbol op sp :: rest =>
-          match lookup_op_prec_env op op_env with
-          | Some prec =>
-              if Nat.leb prec min_prec then Some (lhs, elems)
-              else
-                let rhs_min := Nat.add prec 1 in
-                match parse_infix_rhs fuel' op_env rhs_min rest span with
-                | Some (rhs, rest2) =>
-                    let new_lhs :=
-                      AppCST (Symbol (op_to_fn op) sp) [lhs; rhs] span
-                    in
-                    parse_infix_loop fuel' op_env new_lhs rest2 min_prec span
-                | None => Some (lhs, elems)
-                end
-          | None => Some (lhs, elems)
-          end
-      | _ => Some (lhs, elems)
-      end
-  end
+Lemma infix_lt_rest1 : forall (op : string) (sp : Span) (atom : CST) (elems rest rest1 : list CST),
+  elems = Symbol op sp :: rest ->
+  rest = atom :: rest1 ->
+  length rest1 < length elems.
+Proof.
+  intros op sp atom elems rest rest1 Heq Hrest. subst. simpl. lia.
+Qed.
 
-with parse_infix_rhs (fuel : nat) (op_env : OpEnv) (min_prec : nat) (elems : list CST) (span : Span)
+Lemma infix_lt_rest2 : forall (op : string) (sp : Span) (atom : CST) (elems rest rest1 rest2 : list CST),
+  elems = Symbol op sp :: rest ->
+  rest = atom :: rest1 ->
+  length rest2 <= length rest1 ->
+  length rest2 < length elems.
+Proof.
+  intros op sp atom elems rest rest1 rest2 Heq Hrest Hle. subst. simpl in *. lia.
+Qed.
+
+Lemma infix_le_final : forall (op : string) (sp : Span) (atom : CST) (rest rest1 rest2 final_rest : list CST),
+  rest = atom :: rest1 ->
+  length rest2 <= length rest1 ->
+  length final_rest <= length rest2 ->
+  length final_rest <= length (Symbol op sp :: rest).
+Proof.
+  intros op sp atom rest rest1 rest2 final_rest Hrest Hle1 Hle2. subst. simpl in *. lia.
+Qed.
+
+Fixpoint parse_infix_loop_acc (op_env : OpEnv) (lhs : CST) (elems : list CST)
+    (H : Acc lt (length elems)) (min_prec : nat) (span : Span) {struct H}
+  : { res : CST * list CST | length (snd res) <= length elems } :=
+  match elems as es return (elems = es -> { res : CST * list CST | length (snd res) <= length es }) with
+  | Symbol op sp :: rest => fun Heq =>
+      match lookup_op_prec_env op op_env with
+      | Some prec =>
+          if Nat.leb prec min_prec then
+            exist _ (lhs, Symbol op sp :: rest) (Nat.le_refl _)
+          else
+            match rest as rs return (rest = rs -> { res : CST * list CST | length (snd res) <= length (Symbol op sp :: rest) }) with
+            | atom :: rest1 => fun Hrest =>
+                let Hlt1 := infix_lt_rest1 op sp atom elems rest rest1 Heq Hrest in
+                let '(exist _ p1 Hle1) :=
+                  parse_infix_loop_acc op_env atom rest1 (Acc_inv H Hlt1) (Nat.add prec 1) span in
+                let new_lhs := AppCST (Symbol (op_to_fn op) sp) [lhs; fst p1] span in
+                let Hlt2 := infix_lt_rest2 op sp atom elems rest rest1 (snd p1) Heq Hrest Hle1 in
+                let '(exist _ p2 Hle2) :=
+                  parse_infix_loop_acc op_env new_lhs (snd p1) (Acc_inv H Hlt2) min_prec span in
+                exist _ p2 (infix_le_final op sp atom rest rest1 (snd p1) (snd p2) Hrest Hle1 Hle2)
+            | [] => fun _ => exist _ (lhs, Symbol op sp :: rest) (Nat.le_refl _)
+            end eq_refl
+      | None => exist _ (lhs, Symbol op sp :: rest) (Nat.le_refl _)
+      end
+  | es => fun _ => exist _ (lhs, es) (Nat.le_refl _)
+  end eq_refl.
+
+Definition parse_infix_rhs (op_env : OpEnv) (min_prec : nat) (elems : list CST) (span : Span)
   : option (CST * list CST) :=
-  match fuel with
-  | 0 => None
-  | S fuel' =>
-      match parse_primary elems with
-      | Some (atom, rest) => parse_infix_loop fuel' op_env atom rest min_prec span
-      | None => None
-      end
+  match parse_primary elems with
+  | Some (atom, rest) =>
+      Some (proj1_sig (parse_infix_loop_acc op_env atom rest (Wf_nat.lt_wf (length rest)) min_prec span))
+  | None => None
   end.
-
-Definition infix_fuel (elems : list CST) : nat := Nat.add (length elems) 1.
 
 Definition parse_infix_chain (op_env : OpEnv) (elems : list CST) (span : Span) : option CST :=
   (* Require full consumption: a leftover means this SeqOf is a statement/form
      (e.g. `def f(): T / [e] = ...`) that merely contains an infix token, not a
      pure infix expression. Dropping leftovers previously turned such defs into
      a lone `Symbol "def"`. *)
-  match parse_infix_rhs (infix_fuel elems) op_env 0 elems span with
+  match parse_infix_rhs op_env 0 elems span with
   | Some (cst, []) => Some cst
   | Some (_, _ :: _) => None
   | None => None
@@ -185,17 +210,17 @@ Definition try_parse_infix (op_env : OpEnv) (elems : list CST) (span : Span) : o
 (** Split a trailing effect-row annotation `T / {e1, e2}` from a type SeqOf.
     Effect rows use braces (Block). Returns (ret_ty, effect names). *)
 Definition split_ty_effect_row (tys : list CST) (span : Span) : (CST * list string) :=
-  let fix names_of (fuel : nat) (es : list CST) {struct fuel} : list string :=
-    match fuel with
-    | 0 => []
-    | S fuel' =>
-        match es with
-        | [] => []
-        | Symbol n _ :: rest => n :: names_of fuel' rest
-        | SeqOf inner _ :: rest =>
-            app (names_of fuel' inner) (names_of fuel' rest)
-        | _ :: rest => names_of fuel' rest
-        end
+  let fix names_of_cst (c : CST) {struct c} : list string :=
+    let fix go_list (es : list CST) : list string :=
+      match es with
+      | [] => []
+      | x :: rest => app (names_of_cst x) (go_list rest)
+      end
+    in
+    match c with
+    | Symbol n _ => [n]
+    | SeqOf inner _ => go_list inner
+    | _ => []
     end
   in
   let names_of_block (b : CST) : list string :=
@@ -208,8 +233,7 @@ Definition split_ty_effect_row (tys : list CST) (span : Span) : (CST * list stri
           | _ => [tail]
           end
         in
-        let es := app stmts tail_es in
-        names_of (S (List.length es + fold_left (fun a c => a + cst_size c) es 0)) es
+        flat_map names_of_cst (app stmts tail_es)
     | _ => []
     end
   in
@@ -615,10 +639,10 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
                     | Symbol name _ :: Symbol "from" _ :: StringLiteral path _ :: [] =>
                         FileImportCST name path s
                     (* FFI: import ts [alias] "path" *)
-                    | Symbol lang _ :: Symbol alias _ :: StringLiteral mod _ :: rest =>
-                        ImportCST lang alias mod (extract_import_syms rest) s
-                    | Symbol lang _ :: StringLiteral mod _ :: rest =>
-                        ImportCST lang lang mod (extract_import_syms rest) s
+                    | Symbol lang _ :: Symbol alias _ :: StringLiteral mod_path _ :: rest =>
+                        ImportCST lang alias mod_path (extract_import_syms rest) s
+                    | Symbol lang _ :: StringLiteral mod_path _ :: rest =>
+                        ImportCST lang lang mod_path (extract_import_syms rest) s
                     (* Chester file: import "math.chester" (binder filled by host from stem) *)
                     | StringLiteral path _ :: [] =>
                         FileImportCST path path s
@@ -857,8 +881,8 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
                       | _ => []
                       end in
                     match rest_seq with
-                    | Symbol lang _ :: StringLiteral mod _ :: (Block _ _ _ as blk) :: [] =>
-                        ExternCST lang mod (fst (process_stmts f2' env (methods_of_block blk))) s
+                    | Symbol lang _ :: StringLiteral mod_path _ :: (Block _ _ _ as blk) :: [] =>
+                        ExternCST lang mod_path (fst (process_stmts f2' env (methods_of_block blk))) s
                     | _ => stmt
                     end
                 else if eqb kwd "unbox" then
@@ -1422,7 +1446,7 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
   | UnboxCST e span =>
       let (e', env') := expand_cst fuel' op_env e in
       (UnboxCST e' span, env')
-  | ImportCST lang alias mod syms span => (ImportCST lang alias mod syms span, op_env)
+  | ImportCST lang alias mod_path syms span => (ImportCST lang alias mod_path syms span, op_env)
   | DefCST name tps params ret body span =>
       let fix map_params (env : OpEnv) (ps : list (string * CST))
           : (list (string * CST) * OpEnv) :=
@@ -1447,7 +1471,7 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
       let (t', e2) := expand_cst fuel' e1 t in
       let (e', e3) := expand_cst fuel' e2 e in
       (IfCST c' t' e' span, e3)
-  | ExternCST lang mod decls span =>
+  | ExternCST lang mod_path decls span =>
       let fix map_elems (env : OpEnv) (cs : list CST) : (list CST * OpEnv) :=
         match cs with
         | [] => ([], env)
@@ -1458,7 +1482,7 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
         end
       in
       let (decls', env') := map_elems op_env decls in
-      (ExternCST lang mod decls' span, env')
+      (ExternCST lang mod_path decls' span, env')
   | ModuleCST name params seal body span =>
       let fix map_elems (env : OpEnv) (cs : list CST) : (list CST * OpEnv) :=
         match cs with

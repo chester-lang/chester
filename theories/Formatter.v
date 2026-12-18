@@ -204,257 +204,54 @@ Definition needs_space (prev : option CST) (current : CST) : bool :=
       end
   end.
 
-Fixpoint format_cst (fuel : nat) (indent : nat) (expr : CST) : string :=
-  match fuel with
-  | 0 => "/* ERROR: formatter out of fuel */"
-  | S f =>
-      match expr with
-      | Symbol name _ => name
-      | StringLiteral val _ => quote ++ val ++ quote
-      | IntegerLiteral val _ => val
-      | BoolLiteral b _ => if b then "true" else "false"
-      | CommentCST text _ => format_comment text
+Definition format_seq_pairs (indent : nat) (elems : list (CST * string)) : string :=
+  let fix go (prev : option CST) (rest : list (CST * string)) : string :=
+    match rest with
+    | [] => ""
+    | (current, current_str) :: tail =>
+        let separator := if needs_space prev current then " " else "" in
+        let formatted := separator ++ current_str in
+        match current, tail with
+        | CommentCST _ _, _ :: _ =>
+            formatted ++ newline ++ gen_spaces indent ++ go None tail
+        | _, _ => formatted ++ go (Some current) tail
+        end
+    end
+  in go None elems.
 
-      | Tuple elements _ =>
-          "(" ++ join_strings ", " (map (format_cst f indent) elements) ++ ")"
-      | ListLiteral elements _ =>
-          "[" ++ join_strings ", " (map (format_cst f indent) elements) ++ "]"
-
-      | Block elements tail _ =>
-          let next_indent := indent + 2 in
-          let line_prefix := newline ++ gen_spaces next_indent in
-          let in_match_block := block_looks_like_match_cases elements in
-          let fix format_stmt_lines (rest : list CST) : list string :=
-            match rest with
-            | [] => []
-            | stmt :: rest' =>
-                let lines :=
-                  match stmt with
-                  | CommentCST text _ => [format_comment text]
-                  | SeqOf elements _ =>
-                      let (body, comments) := split_trailing_comments elements in
-                      let body_cst := stmt_from_seq body in
-                      let semi := trailing_semicolon body_cst rest' tail in_match_block in
-                      let body_lines :=
-                        match body with
-                        | [] => []
-                        | _ => [format_cst f next_indent body_cst ++ semi]
-                        end in
-                      List.app body_lines (map format_comment_cst comments)
-                  | _ =>
-                      let semi := trailing_semicolon stmt rest' tail in_match_block in
-                      [format_cst f next_indent stmt ++ semi]
-                  end in
-                List.app lines (format_stmt_lines rest')
-            end in
-          let stmt_lines := format_stmt_lines elements in
-          let tail_lines := if is_unit_tail tail then [] else [format_cst f next_indent tail] in
-          let lines := List.app stmt_lines tail_lines in
-          match lines with
-          | [] => "{}"
-          | _ =>
-              "{" ++ line_prefix ++ join_strings line_prefix lines ++
-              newline ++ gen_spaces indent ++ "}"
+Fixpoint split_trailing_comments_pairs (elements : list (CST * string))
+  : list (CST * string) * list CST :=
+  match elements with
+  | [] => ([], [])
+  | (element, str) :: rest =>
+      let (body, comments) := split_trailing_comments_pairs rest in
+      match body with
+      | [] =>
+          match element with
+          | CommentCST _ _ => ([], element :: comments)
+          | _ => ([(element, str)], comments)
           end
-
-      | SeqOf elements _ =>
-          let fix format_seq (prev : option CST) (rest : list CST) : string :=
-            match rest with
-            | [] => ""
-            | current :: tail =>
-                let separator := if needs_space prev current then " " else "" in
-                let formatted := separator ++ format_cst f indent current in
-                match current, tail with
-                | CommentCST _ _, _ :: _ =>
-                    formatted ++ newline ++ gen_spaces indent ++ format_seq None tail
-                | _, _ => formatted ++ format_seq (Some current) tail
-                end
-            end in
-          format_seq None elements
-
-      | ImportCST lang alias mod_path syms _ =>
-          let syms_str :=
-            match syms with
-            | [] => ""
-            | _ => " { " ++ join_strings ", " syms ++ " }"
-            end
-          in
-          let alias_part :=
-            if string_eqb alias "" || string_eqb alias lang then ""
-            else " " ++ alias
-          in
-          "import " ++ lang ++ alias_part ++ " " ++ quote ++ mod_path ++ quote ++ syms_str
-      | ModuleCST name params seal body _ =>
-          let fix format_decl (d : CST) : string :=
-            match d with
-            | CommentCST m _ => "// " ++ m
-            | _ => format_cst f indent d
-            end
-          in
-          let fix map_decls (ds : list CST) : string :=
-            match ds with
-            | [] => ""
-            | [x] => format_decl x
-            | x :: xs => format_decl x ++ "\n" ++ map_decls xs
-            end
-          in
-          let fix format_params (ps : list (string * CST)) : string :=
-            match ps with
-            | [] => ""
-            | (n, ty) :: xs =>
-                let one := n ++ ": " ++ format_cst f indent ty in
-                match xs with
-                | [] => one
-                | _ => one ++ ", " ++ format_params xs
-                end
-            end
-          in
-          let param_part :=
-            match params with
-            | [] => ""
-            | _ => "(" ++ format_params params ++ ")"
-            end
-          in
-          let seal_part :=
-            match seal with
-            | Some (AppCST (Symbol "#transparent" _) [inner] _) =>
-                " : " ++ format_cst f indent inner
-            | Some (AppCST (Symbol "#opaque" _) [inner] _) =>
-                " :> " ++ format_cst f indent inner
-            | Some (Symbol "#applicative" _) => ""
-            | Some (AppCST (Symbol "#applicative" _) _ _) => ""
-            | Some s0 => " :> " ++ format_cst f indent s0
-            | None => ""
-            end
-          in
-          let app_part :=
-            match seal with
-            | Some (Symbol "#applicative" _) => "app "
-            | Some (AppCST (Symbol "#applicative" _) _ _) => "app "
-            | _ => ""
-            end
-          in
-          "module " ++ app_part ++ name ++ param_part ++ seal_part ++ " {\n"
-            ++ map_decls body ++ "\n}"
-      | SignatureCST name body _ =>
-          let fix format_decl (d : CST) : string :=
-            match d with
-            | CommentCST m _ => "// " ++ m
-            | SigValCST n _ params ret _ =>
-                let fix fmt_ps (ps : list (string * CST)) : string :=
-                  match ps with
-                  | [] => ""
-                  | (pn, ty) :: xs =>
-                      let one := pn ++ ": " ++ format_cst f indent ty in
-                      match xs with
-                      | [] => one
-                      | _ => one ++ ", " ++ fmt_ps xs
-                      end
-                  end
-                in
-                "def " ++ n ++ "(" ++ fmt_ps params ++ "): " ++ format_cst f indent ret
-            | _ => format_cst f indent d
-            end
-          in
-          let fix map_decls (ds : list CST) : string :=
-            match ds with
-            | [] => ""
-            | [x] => format_decl x
-            | x :: xs => format_decl x ++ "\n" ++ map_decls xs
-            end
-          in
-          "signature " ++ name ++ " {\n" ++ map_decls body ++ "\n}"
-      | FunctorAppCST func args _ =>
-          let fix fmt_args (as_ : list CST) : string :=
-            match as_ with
-            | [] => ""
-            | [x] => format_cst f indent x
-            | x :: xs => format_cst f indent x ++ ", " ++ fmt_args xs
-            end
-          in
-          format_cst f indent func ++ "(" ++ fmt_args args ++ ")"
-      | ModuleAliasCST name rhs _ =>
-          "module " ++ name ++ " = " ++ format_cst f indent rhs
-      | SigValCST n _ params ret _ =>
-          let fix fmt_ps (ps : list (string * CST)) : string :=
-            match ps with
-            | [] => ""
-            | (pn, ty) :: xs =>
-                let one := pn ++ ": " ++ format_cst f indent ty in
-                match xs with
-                | [] => one
-                | _ => one ++ ", " ++ fmt_ps xs
-                end
-            end
-          in
-          "def " ++ n ++ "(" ++ fmt_ps params ++ "): " ++ format_cst f indent ret
-      | TypeDeclCST name (Some ty) _ =>
-          "type " ++ name ++ " = " ++ format_cst f indent ty
-      | TypeDeclCST name None _ =>
-          "type " ++ name
-      | FileImportCST name path _ =>
-          if string_eqb path "" then "import " ++ name
-          else if string_eqb name path then
-            "import " ++ quote ++ path ++ quote
-          else "import " ++ name ++ " from " ++ quote ++ path ++ quote
-      | SigWithCST base eqs _ =>
-          let fix fmt_eqs (es : list (string * CST)) : string :=
-            match es with
-            | [] => ""
-            | (n, ty) :: xs =>
-                let one := "type " ++ n ++ " = " ++ format_cst f indent ty in
-                match xs with
-                | [] => one
-                | _ => one ++ " and " ++ fmt_eqs xs
-                end
-            end
-          in
-          format_cst f indent base ++ " with " ++ fmt_eqs eqs
-      | PackCST m sig _ =>
-          "pack " ++ format_cst f indent m ++ " as " ++ format_cst f indent sig
-      | UnpackCST x sig e body _ =>
-          "unpack (" ++ x ++ " : " ++ format_cst f indent sig ++ ") = "
-            ++ format_cst f indent e ++ " in " ++ format_cst f indent body
-      | ExternCST lang mod_path decls _ =>
-          let fix format_decl (d : CST) : string :=
-            match d with
-            | DefCST name _ params ret_ty _ _ =>
-                "def " ++ name ++ "(...): ..."
-            | SeqOf (Symbol "def" _ :: Symbol name _ :: _) _ =>
-                "def " ++ name ++ "(...)"
-            | _ => "/* extern decl */"
-            end
-          in
-          "extern " ++ lang ++ " " ++ quote ++ mod_path ++ quote ++ " {" ++ newline ++
-          join_strings (";" ++ newline) (map format_decl decls) ++ newline ++ "}"
-      | LetCST _ _ _ _
-      | VarCST _ _ _ _
-      | AssignCST _ _ _
-      | IfCST _ _ _ _
-      | DefCST _ _ _ _ _ _
-      | LamCST _ _ _ _
-      | AppCST _ _ _
-      | ImplicitAppCST _ _ _
-      | EnumCST _ _ _ _
-      | MatchCST _ _ _
-      | RecordCST _ _ _ _
-      | EffectCST _ _ _ _
-      | DoCST _ _ _
-      | FieldAccessCST _ _ _
-      | ExtensionCST _ _ _ _ _
-      | MacroDefCST _ _ _
-      | BoxCST _ _
-      | UnboxCST _ _
-      | HandleCST _ _ _ _ _ _ => "/* EXPANDED NODE */"
-      | Error msg _ => "/* ERROR: " ++ msg ++ " */"
+      | _ => ((element, str) :: body, comments)
       end
   end.
 
-Fixpoint format_program_body (fuel : nat) (indent : nat) (stmts : list CST) (tail : CST) : string :=
-  match fuel with
-  | 0 => "/* ERROR: formatter out of fuel */"
-  | S f =>
-      let in_match_block := block_looks_like_match_cases stmts in
+Fixpoint format_cst (indent : nat) (expr : CST) {struct expr} : string :=
+  match expr with
+  | Symbol name _ => name
+  | StringLiteral val _ => quote ++ val ++ quote
+  | IntegerLiteral val _ => val
+  | BoolLiteral b _ => if b then "true" else "false"
+  | CommentCST text _ => format_comment text
+
+  | Tuple elements _ =>
+      "(" ++ join_strings ", " (map (format_cst indent) elements) ++ ")"
+  | ListLiteral elements _ =>
+      "[" ++ join_strings ", " (map (format_cst indent) elements) ++ "]"
+
+  | Block elements tail _ =>
+      let next_indent := indent + 2 in
+      let line_prefix := newline ++ gen_spaces next_indent in
+      let in_match_block := block_looks_like_match_cases elements in
       let fix format_stmt_lines (rest : list CST) : list string :=
         match rest with
         | [] => []
@@ -462,30 +259,257 @@ Fixpoint format_program_body (fuel : nat) (indent : nat) (stmts : list CST) (tai
             let lines :=
               match stmt with
               | CommentCST text _ => [format_comment text]
-              | SeqOf elements _ =>
-                  let (body, comments) := split_trailing_comments elements in
-                  let body_cst := stmt_from_seq body in
+              | SeqOf seq_elems _ =>
+                  let pairs := map (fun e => (e, format_cst next_indent e)) seq_elems in
+                  let (body_pairs, comments) := split_trailing_comments_pairs pairs in
+                  let body_cst := stmt_from_seq (map fst body_pairs) in
                   let semi := trailing_semicolon body_cst rest' tail in_match_block in
                   let body_lines :=
-                    match body with
+                    match body_pairs with
                     | [] => []
-                    | _ => [format_cst f indent body_cst ++ semi]
+                    | _ => [format_seq_pairs next_indent body_pairs ++ semi]
                     end in
                   List.app body_lines (map format_comment_cst comments)
               | _ =>
                   let semi := trailing_semicolon stmt rest' tail in_match_block in
-                  [format_cst f indent stmt ++ semi]
+                  [format_cst next_indent stmt ++ semi]
               end in
             List.app lines (format_stmt_lines rest')
         end in
-      let stmt_lines := format_stmt_lines stmts in
-      let tail_lines := if is_unit_tail tail then [] else [format_cst f indent tail] in
-      join_strings (newline ++ gen_spaces indent) (List.app stmt_lines tail_lines)
+      let stmt_lines := format_stmt_lines elements in
+      let tail_lines := if is_unit_tail tail then [] else [format_cst next_indent tail] in
+      let lines := List.app stmt_lines tail_lines in
+      match lines with
+      | [] => "{}"
+      | _ =>
+          "{" ++ line_prefix ++ join_strings line_prefix lines ++
+          newline ++ gen_spaces indent ++ "}"
+      end
+
+  | SeqOf elements _ =>
+      let fix format_seq (prev : option CST) (rest : list CST) : string :=
+        match rest with
+        | [] => ""
+        | current :: tail =>
+            let separator := if needs_space prev current then " " else "" in
+            let formatted := separator ++ format_cst indent current in
+            match current, tail with
+            | CommentCST _ _, _ :: _ =>
+                formatted ++ newline ++ gen_spaces indent ++ format_seq None tail
+            | _, _ => formatted ++ format_seq (Some current) tail
+            end
+        end in
+      format_seq None elements
+
+  | ImportCST lang alias mod_path syms _ =>
+      let syms_str :=
+        match syms with
+        | [] => ""
+        | _ => " { " ++ join_strings ", " syms ++ " }"
+        end
+      in
+      let alias_part :=
+        if string_eqb alias "" || string_eqb alias lang then ""
+        else " " ++ alias
+      in
+      "import " ++ lang ++ alias_part ++ " " ++ quote ++ mod_path ++ quote ++ syms_str
+  | ModuleCST name params seal body _ =>
+      let fix format_decl (d : CST) : string :=
+        match d with
+        | CommentCST m _ => "// " ++ m
+        | _ => format_cst indent d
+        end
+      in
+      let fix map_decls (ds : list CST) : string :=
+        match ds with
+        | [] => ""
+        | [x] => format_decl x
+        | x :: xs => format_decl x ++ "\n" ++ map_decls xs
+        end
+      in
+      let fix format_params (ps : list (string * CST)) : string :=
+        match ps with
+        | [] => ""
+        | (n, ty) :: xs =>
+            let one := n ++ ": " ++ format_cst indent ty in
+            match xs with
+            | [] => one
+            | _ => one ++ ", " ++ format_params xs
+            end
+        end
+      in
+      let param_part :=
+        match params with
+        | [] => ""
+        | _ => "(" ++ format_params params ++ ")"
+        end
+      in
+      let seal_part :=
+        match seal with
+        | Some (AppCST (Symbol "#transparent" _) [inner] _) =>
+            " : " ++ format_cst indent inner
+        | Some (AppCST (Symbol "#opaque" _) [inner] _) =>
+            " :> " ++ format_cst indent inner
+        | Some (Symbol "#applicative" _) => ""
+        | Some (AppCST (Symbol "#applicative" _) _ _) => ""
+        | Some s0 => " :> " ++ format_cst indent s0
+        | None => ""
+        end
+      in
+      let app_part :=
+        match seal with
+        | Some (Symbol "#applicative" _) => "app "
+        | Some (AppCST (Symbol "#applicative" _) _ _) => "app "
+        | _ => ""
+        end
+      in
+      "module " ++ app_part ++ name ++ param_part ++ seal_part ++ " {\n"
+        ++ map_decls body ++ "\n}"
+  | SignatureCST name body _ =>
+      let fix format_decl (d : CST) : string :=
+        match d with
+        | CommentCST m _ => "// " ++ m
+        | SigValCST n _ params ret _ =>
+            let fix fmt_ps (ps : list (string * CST)) : string :=
+              match ps with
+              | [] => ""
+              | (pn, ty) :: xs =>
+                  let one := pn ++ ": " ++ format_cst indent ty in
+                  match xs with
+                  | [] => one
+                  | _ => one ++ ", " ++ fmt_ps xs
+                  end
+              end
+            in
+            "def " ++ n ++ "(" ++ fmt_ps params ++ "): " ++ format_cst indent ret
+        | _ => format_cst indent d
+        end
+      in
+      let fix map_decls (ds : list CST) : string :=
+        match ds with
+        | [] => ""
+        | [x] => format_decl x
+        | x :: xs => format_decl x ++ "\n" ++ map_decls xs
+        end
+      in
+      "signature " ++ name ++ " {\n" ++ map_decls body ++ "\n}"
+  | FunctorAppCST func args _ =>
+      let fix fmt_args (as_ : list CST) : string :=
+        match as_ with
+        | [] => ""
+        | [x] => format_cst indent x
+        | x :: xs => format_cst indent x ++ ", " ++ fmt_args xs
+        end
+      in
+      format_cst indent func ++ "(" ++ fmt_args args ++ ")"
+  | ModuleAliasCST name rhs _ =>
+      "module " ++ name ++ " = " ++ format_cst indent rhs
+  | SigValCST n _ params ret _ =>
+      let fix fmt_ps (ps : list (string * CST)) : string :=
+        match ps with
+        | [] => ""
+        | (pn, ty) :: xs =>
+            let one := pn ++ ": " ++ format_cst indent ty in
+            match xs with
+            | [] => one
+            | _ => one ++ ", " ++ fmt_ps xs
+            end
+        end
+      in
+      "def " ++ n ++ "(" ++ fmt_ps params ++ "): " ++ format_cst indent ret
+  | TypeDeclCST name (Some ty) _ =>
+      "type " ++ name ++ " = " ++ format_cst indent ty
+  | TypeDeclCST name None _ =>
+      "type " ++ name
+  | FileImportCST name path _ =>
+      if string_eqb path "" then "import " ++ name
+      else if string_eqb name path then
+        "import " ++ quote ++ path ++ quote
+      else "import " ++ name ++ " from " ++ quote ++ path ++ quote
+  | SigWithCST base eqs _ =>
+      let fix fmt_eqs (es : list (string * CST)) : string :=
+        match es with
+        | [] => ""
+        | (n, ty) :: xs =>
+            let one := "type " ++ n ++ " = " ++ format_cst indent ty in
+            match xs with
+            | [] => one
+            | _ => one ++ " and " ++ fmt_eqs xs
+            end
+        end
+      in
+      format_cst indent base ++ " with " ++ fmt_eqs eqs
+  | PackCST m sig _ =>
+      "pack " ++ format_cst indent m ++ " as " ++ format_cst indent sig
+  | UnpackCST x sig e body _ =>
+      "unpack (" ++ x ++ " : " ++ format_cst indent sig ++ ") = "
+        ++ format_cst indent e ++ " in " ++ format_cst indent body
+  | ExternCST lang mod_path decls _ =>
+      let fix format_decl (d : CST) : string :=
+        match d with
+        | DefCST name _ params ret_ty _ _ =>
+            "def " ++ name ++ "(...): ..."
+        | SeqOf (Symbol "def" _ :: Symbol name _ :: _) _ =>
+            "def " ++ name ++ "(...)"
+        | _ => "/* extern decl */"
+        end
+      in
+      "extern " ++ lang ++ " " ++ quote ++ mod_path ++ quote ++ " {" ++ newline ++
+      join_strings (";" ++ newline) (map format_decl decls) ++ newline ++ "}"
+  | LetCST _ _ _ _
+  | VarCST _ _ _ _
+  | AssignCST _ _ _
+  | IfCST _ _ _ _
+  | DefCST _ _ _ _ _ _
+  | LamCST _ _ _ _
+  | AppCST _ _ _
+  | ImplicitAppCST _ _ _
+  | EnumCST _ _ _ _
+  | MatchCST _ _ _
+  | RecordCST _ _ _ _
+  | EffectCST _ _ _ _
+  | DoCST _ _ _
+  | FieldAccessCST _ _ _
+  | ExtensionCST _ _ _ _ _
+  | MacroDefCST _ _ _
+  | BoxCST _ _
+  | UnboxCST _ _
+  | HandleCST _ _ _ _ _ _ => "/* EXPANDED NODE */"
+  | Error msg _ => "/* ERROR: " ++ msg ++ " */"
   end.
 
-Definition format_program (fuel : nat) (expr : CST) : string :=
+Definition format_program_body (indent : nat) (stmts : list CST) (tail : CST) : string :=
+  let in_match_block := block_looks_like_match_cases stmts in
+  let fix format_stmt_lines (rest : list CST) : list string :=
+    match rest with
+    | [] => []
+    | stmt :: rest' =>
+        let lines :=
+          match stmt with
+          | CommentCST text _ => [format_comment text]
+          | SeqOf elements _ =>
+              let (body, comments) := split_trailing_comments elements in
+              let body_cst := stmt_from_seq body in
+              let semi := trailing_semicolon body_cst rest' tail in_match_block in
+              let body_lines :=
+                match body with
+                | [] => []
+                | _ => [format_cst indent body_cst ++ semi]
+                end in
+              List.app body_lines (map format_comment_cst comments)
+          | _ =>
+              let semi := trailing_semicolon stmt rest' tail in_match_block in
+              [format_cst indent stmt ++ semi]
+          end in
+        List.app lines (format_stmt_lines rest')
+    end in
+  let stmt_lines := format_stmt_lines stmts in
+  let tail_lines := if is_unit_tail tail then [] else [format_cst indent tail] in
+  join_strings (newline ++ gen_spaces indent) (List.app stmt_lines tail_lines).
+
+Definition format_program (expr : CST) : string :=
   match expr with
   | Block stmts tail _ =>
-      format_program_body fuel 0 stmts tail
-  | _ => format_cst fuel 0 expr
+      format_program_body 0 stmts tail
+  | _ => format_cst 0 expr
   end.

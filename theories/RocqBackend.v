@@ -1,6 +1,9 @@
 From Stdlib Require Import Strings.String.
 From Stdlib Require Import List.
 From Stdlib Require Import Ascii.
+From Stdlib Require Import Arith.PeanoNat.
+From Stdlib Require Import Arith.Wf_nat.
+From Stdlib Require Import Lia.
 Import ListNotations.
 Open Scope string_scope.
 
@@ -13,16 +16,24 @@ Definition digit_char (d : nat) : string :=
   | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | _ => "9"
   end.
 
-Fixpoint nat_to_string_fuel (fuel n : nat) (acc : string) : string :=
-  match fuel with
-  | 0 => acc
-  | S f =>
-      if Nat.eqb n 0 then acc
-      else nat_to_string_fuel f (Nat.div n 10) (digit_char (Nat.modulo n 10) ++ acc)
-  end.
+Lemma rocq_div10_lt_S : forall k, Nat.div (S k) 10 < S k.
+Proof.
+  intro k. apply Nat.div_lt; lia.
+Qed.
+
+Definition nat_to_string_aux : nat -> string -> string :=
+  Fix Wf_nat.lt_wf (fun _ => string -> string)
+    (fun n rec acc =>
+       match n as n0 return (n = n0 -> string) with
+       | 0 => fun _ => acc
+       | S k => fun Heq =>
+           rec (Nat.div (S k) 10)
+               (eq_rect_r (fun m => Nat.div (S k) 10 < m) (rocq_div10_lt_S k) Heq)
+               (digit_char (Nat.modulo (S k) 10) ++ acc)
+       end eq_refl).
 
 Definition nat_to_string (n : nat) : string :=
-  if Nat.eqb n 0 then "0" else nat_to_string_fuel (S n) n "".
+  if Nat.eqb n 0 then "0" else nat_to_string_aux n "".
 
 Definition effect_label (eff : EffectRef) : string :=
   match eff with

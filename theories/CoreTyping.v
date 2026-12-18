@@ -74,14 +74,14 @@ Lemma inl_inr_neq : forall (A B : Type) (a : A) (b : B),
 Proof. intros A B a b H. discriminate H. Qed.
 Arguments inl_inr_neq {A B a b} _.
 
-Theorem seal_sigval_member_name_fuel :
-  forall fuel opaque full subs n tps params ret effs rest sealed,
-    seal_exports_check_flat_fuel (S fuel) opaque full subs
+Theorem seal_sigval_member_name :
+  forall opaque full subs n tps params ret effs rest sealed,
+    seal_exports_check_flat opaque full subs
       (AstSigVal n tps params ret effs :: rest) = inr sealed ->
     exists exported tail,
       sealed = (n, exported) :: tail.
 Proof.
-  intros fuel opaque full subs n tps params ret effs rest sealed H.
+  intros opaque full subs n tps params ret effs rest sealed H.
   simpl in H.
   unfold seal_sigval_member in H.
   destruct (find (fun p => String.eqb (fst p) n) full)
@@ -141,7 +141,7 @@ Proof.
       * destruct (types_match_seal (apply_seal_subst subs ret)
           (apply_seal_subst subs impl_pi_ret))
           eqn:RetMatch.
-        -- destruct (seal_exports_check_flat_fuel fuel opaque full subs rest)
+        -- destruct (seal_exports_check_flat opaque full subs rest)
              as [err|tail] eqn:Rest.
            ++ intro H. cbn in H.
               exfalso.
@@ -166,7 +166,7 @@ Proof.
         (apply_seal_subst_params subs impl_fun_params)) eqn:ParamsMatch.
       * destruct (types_match_seal (apply_seal_subst subs ret)
           (apply_seal_subst subs impl_fun_ret)) eqn:RetMatch.
-        -- destruct (seal_exports_check_flat_fuel fuel opaque full subs rest)
+        -- destruct (seal_exports_check_flat opaque full subs rest)
              as [err|tail] eqn:Rest.
            ++ intro H. cbn in H. exfalso. exact (inl_inr_neq H).
            ++ intro H. cbn in H. inversion H; subst.
@@ -184,38 +184,6 @@ Proof.
   - discriminate H.
 Qed.
 
-Theorem seal_sigval_member_name :
-  forall opaque full subs n tps params ret effs rest sealed,
-    seal_exports_check_flat opaque full subs
-      (AstSigVal n tps params ret effs :: rest) = inr sealed ->
-    exists exported tail,
-      sealed = (n, exported) :: tail.
-Proof.
-  intros opaque full subs n tps params ret effs rest sealed H.
-  unfold seal_exports_check_flat.
-  eapply seal_sigval_member_name_fuel.
-  exact H.
-Qed.
-
-Theorem seal_sigval_requires_effect_subsumption_fuel :
-  forall fuel opaque full subs n tps params ret effs rest sealed,
-    seal_exports_check_flat_fuel (S fuel) opaque full subs
-      (AstSigVal n tps params ret effs :: rest) = inr sealed ->
-    forall impl_tps impl_params impl_ret impl_effs,
-      find (fun p => String.eqb (fst p) n) full
-        = Some (n, AstFunTy impl_tps impl_params impl_ret impl_effs) ->
-      effect_row_subsumes impl_effs effs = true.
-Proof.
-  intros fuel opaque full subs n tps params ret effs rest sealed H
-         impl_tps impl_params impl_ret impl_effs F.
-  simpl in H.
-  unfold seal_sigval_member in H.
-  rewrite F in H.
-  destruct (effect_row_subsumes impl_effs effs) eqn:Sub; [reflexivity|].
-  (* Effects fail ⇒ [seal_sigval_member] returns [inl] before type matching. *)
-  discriminate H.
-Qed.
-
 Theorem seal_sigval_requires_effect_subsumption :
   forall opaque full subs n tps params ret effs rest sealed,
     seal_exports_check_flat opaque full subs
@@ -227,10 +195,12 @@ Theorem seal_sigval_requires_effect_subsumption :
 Proof.
   intros opaque full subs n tps params ret effs rest sealed H
          impl_tps impl_params impl_ret impl_effs F.
-  unfold seal_exports_check_flat.
-  eapply seal_sigval_requires_effect_subsumption_fuel.
-  exact H.
-  exact F.
+  simpl in H.
+  unfold seal_sigval_member in H.
+  rewrite F in H.
+  destruct (effect_row_subsumes impl_effs effs) eqn:Sub; [reflexivity|].
+  (* Effects fail ⇒ [seal_sigval_member] returns [inl] before type matching. *)
+  discriminate H.
 Qed.
 
 (* ------------------------------------------------------------ *)

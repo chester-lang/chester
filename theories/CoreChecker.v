@@ -194,14 +194,14 @@ Fixpoint rename_free (old new : string) (t : AST) {struct t} : AST :=
   end.
 
 Definition fresh_name (base : string) (avoid : list string) : string :=
-  let fix go (cand : string) (fuel : nat) : string :=
-    match fuel with
-    | 0 => append base "_fresh"
-    | S fuel' =>
-        if string_in_list cand avoid then go (append cand "'") fuel' else cand
+  let fix go (cand : string) (rem : list string) {struct rem} : string :=
+    match rem with
+    | [] => cand
+    | _ :: rest =>
+        if string_in_list cand avoid then go (append cand "'") rest else cand
     end
   in
-  go (append base "'") (S (length avoid)).
+  go (append base "'") avoid.
 
 Definition pat_bound_names (p : PatternAST) : list string :=
   match p with
@@ -231,10 +231,18 @@ Fixpoint ast_size (t : AST) {struct t} : nat :=
     | (_, a) :: rest => ast_size a + sizes_cases rest
     end
   in
+  let fix sizes_variants (xs : list (string * list AST * AST)) : nat :=
+    match xs with
+    | [] => 0
+    | (_, fields, ret0) :: rest => sizes fields + ast_size ret0 + sizes_variants rest
+    end
+  in
   match t with
   | AstRef _ | AstUniverse _ | AstStringLit _ | AstIntLit _ | AstBoolLit _
-  | AstMeta _ | AstError _ | AstImport _ _ _ _ | AstEnum _ _ _ | AstRecord _ _ _ =>
+  | AstMeta _ | AstError _ | AstImport _ _ _ _ =>
       1
+  | AstEnum _ _ vars => S (sizes_variants vars)
+  | AstRecord _ _ fields => S (sizes_paired fields)
   | AstTuple elems => S (sizes elems)
   | AstBlock stmts tail => S (sizes stmts + ast_size tail)
   | AstApp f args => S (ast_size f + sizes args)
@@ -267,93 +275,100 @@ Fixpoint ast_size (t : AST) {struct t} : nat :=
   | AstFileImport _ _ => 1
   end.
 
-Fixpoint subst_ast_fuel (fuel : nat) (x : string) (v : AST) (body : AST) {struct fuel} : AST :=
-  match fuel with
-  | 0 => body
-  | S fuel' =>
+Definition subst_drop_name (n : string) (rho : list (string * AST))
+  : list (string * AST) :=
+  filter (fun p => negb (String.eqb (fst p) n)) rho.
+
+Definition subst_drop_names (ns : list string) (rho : list (string * AST))
+  : list (string * AST) :=
+  filter (fun p => negb (string_in_list (fst p) ns)) rho.
+
+Definition subst_captures (n : string) (rho : list (string * AST)) : bool :=
+  existsb (fun p => free_in n (snd p)) rho.
+
+(* Simultaneous capture-avoiding substitution: structurally recursive on [body]. *)
+Fixpoint subst_ast_env (rho : list (string * AST)) (body : AST) {struct body} : AST :=
   match body with
-  | AstRef name => if String.eqb name x then v else body
+  | AstRef name =>
+      match find (fun p => String.eqb (fst p) name) rho with
+      | Some (_, u) => u
+      | None => body
+      end
   | AstUniverse l => AstUniverse l
-  | AstTuple elems => AstTuple (map (subst_ast_fuel fuel' x v) elems)
+  | AstTuple elems => AstTuple (map (subst_ast_env rho) elems)
   | AstStringLit s => AstStringLit s
   | AstIntLit n => AstIntLit n
   | AstBoolLit b => AstBoolLit b
   | AstBlock stmts tail =>
-      AstBlock (map (subst_ast_fuel fuel' x v) stmts) (subst_ast_fuel fuel' x v tail)
-  | AstApp f args => AstApp (subst_ast_fuel fuel' x v f) (map (subst_ast_fuel fuel' x v) args)
+      AstBlock (map (subst_ast_env rho) stmts) (subst_ast_env rho tail)
+  | AstApp f args => AstApp (subst_ast_env rho f) (map (subst_ast_env rho) args)
   | AstImplicitApp f args =>
-      AstImplicitApp (subst_ast_fuel fuel' x v f) (map (subst_ast_fuel fuel' x v) args)
+      AstImplicitApp (subst_ast_env rho f) (map (subst_ast_env rho) args)
   | AstLam argName argTy argBody =>
-      let newTy := subst_ast_fuel fuel' x v argTy in
-      if String.eqb argName x then AstLam argName newTy argBody
-      else if free_in argName v then
-        let z := fresh_name argName [x; argName] in
-        let body' := rename_free argName z argBody in
-        AstLam z newTy (subst_ast_fuel fuel' x v body')
-      else AstLam argName newTy (subst_ast_fuel fuel' x v argBody)
+      let newTy := subst_ast_env rho argTy in
+      let rho' := subst_drop_name argName rho in
+      if subst_captures argName rho' then
+        let z := fresh_name argName (argName :: map fst rho') in
+        AstLam z newTy (subst_ast_env ((argName, AstRef z) :: rho') argBody)
+      else AstLam argName newTy (subst_ast_env rho' argBody)
   | AstPi argName argTy retTy effs =>
-      let newTy := subst_ast_fuel fuel' x v argTy in
-      if String.eqb argName x then AstPi argName newTy retTy effs
-      else if free_in argName v then
-        let z := fresh_name argName [x; argName] in
-        let ret' := rename_free argName z retTy in
-        AstPi z newTy (subst_ast_fuel fuel' x v ret') effs
-      else AstPi argName newTy (subst_ast_fuel fuel' x v retTy) effs
-  | AstDo e effs => AstDo (subst_ast_fuel fuel' x v e) (map (subst_ast_fuel fuel' x v) effs)
+      let newTy := subst_ast_env rho argTy in
+      let rho' := subst_drop_name argName rho in
+      if subst_captures argName rho' then
+        let z := fresh_name argName (argName :: map fst rho') in
+        AstPi z newTy (subst_ast_env ((argName, AstRef z) :: rho') retTy) effs
+      else AstPi argName newTy (subst_ast_env rho' retTy) effs
+  | AstDo e effs => AstDo (subst_ast_env rho e) (map (subst_ast_env rho) effs)
   | AstHandle e eff hs =>
-      AstHandle (subst_ast_fuel fuel' x v e) eff
-        (map (fun p => (fst p, subst_ast_fuel fuel' x v (snd p))) hs)
-  | AstLet n val => AstLet n (subst_ast_fuel fuel' x v val)
-  | AstVar n val => AstVar n (subst_ast_fuel fuel' x v val)
-  | AstAssign n val => AstAssign n (subst_ast_fuel fuel' x v val)
-  | AstBox e caps => AstBox (subst_ast_fuel fuel' x v e) caps
-  | AstUnbox e => AstUnbox (subst_ast_fuel fuel' x v e)
+      AstHandle (subst_ast_env rho e) eff
+        (map (fun p => (fst p, subst_ast_env rho (snd p))) hs)
+  | AstLet n val => AstLet n (subst_ast_env rho val)
+  | AstVar n val => AstVar n (subst_ast_env rho val)
+  | AstAssign n val => AstAssign n (subst_ast_env rho val)
+  | AstBox e caps => AstBox (subst_ast_env rho e) caps
+  | AstUnbox e => AstUnbox (subst_ast_env rho e)
   | AstIf c t e =>
-      AstIf (subst_ast_fuel fuel' x v c) (subst_ast_fuel fuel' x v t)
-        (subst_ast_fuel fuel' x v e)
+      AstIf (subst_ast_env rho c) (subst_ast_env rho t) (subst_ast_env rho e)
   | AstDef n tp params ret b effs =>
-      let params' := map (fun p => (fst p, subst_ast_fuel fuel' x v (snd p))) params in
-      let ret' := subst_ast_fuel fuel' x v ret in
+      let params' := map (fun p => (fst p, subst_ast_env rho (snd p))) params in
+      let ret' := subst_ast_env rho ret in
       let bound := n :: map fst params in
-      if string_in_list x bound then AstDef n tp params' ret' b effs
-      else
-        let fix freshen_params (ps : list (string * AST)) (body0 : AST) {struct ps}
-          : list (string * AST) * AST :=
-          match ps with
-          | [] => ([], body0)
-          | (pn, pty) :: rest =>
-              if free_in pn v then
-                let z := fresh_name pn (x :: pn :: map fst rest) in
-                let body1 := rename_free pn z body0 in
-                let (ps2, body2) := freshen_params rest body1 in
-                ((z, pty) :: ps2, body2)
-              else
-                let (ps2, body2) := freshen_params rest body0 in
-                ((pn, pty) :: ps2, body2)
-          end
-        in
-        let (params'', b0) := freshen_params params' b in
-        AstDef n tp params'' ret' (subst_ast_fuel fuel' x v b0) effs
-  | AstFunTy tp params ret effs =>
-      let params' := map (fun p => (fst p, subst_ast_fuel fuel' x v (snd p))) params in
-      let fix go (ps : list (string * AST)) (r : AST) {struct ps}
-        : list (string * AST) * AST :=
+      let rho_base := subst_drop_names bound rho in
+      let fix freshen_params (ps : list (string * AST)) (r : list (string * AST)) {struct ps}
+        : list (string * AST) * list (string * AST) :=
         match ps with
-        | [] => ([], subst_ast_fuel fuel' x v r)
+        | [] => ([], r)
         | (pn, pty) :: rest =>
-            if String.eqb pn x then ((pn, pty) :: rest, r)
-            else if free_in pn v then
-              let z := fresh_name pn [x; pn] in
-              let r' := rename_free pn z r in
-              let (ps2, r2) := go rest r' in
+            if subst_captures pn rho_base then
+              let z := fresh_name pn (pn :: app (map fst rest) (map fst rho_base)) in
+              let (ps2, r2) := freshen_params rest ((pn, AstRef z) :: r) in
               ((z, pty) :: ps2, r2)
             else
-              let (ps2, r2) := go rest r in
+              let (ps2, r2) := freshen_params rest r in
               ((pn, pty) :: ps2, r2)
         end
       in
-      let (ps', r') := go params' ret in
-      AstFunTy tp ps' r' effs
+      let (params'', rho1) := freshen_params params' rho_base in
+      AstDef n tp params'' ret' (subst_ast_env rho1 b) effs
+  | AstFunTy tp params ret effs =>
+      let params' := map (fun p => (fst p, subst_ast_env rho (snd p))) params in
+      let fix go (ps : list (string * AST)) (r : list (string * AST)) {struct ps}
+        : list (string * AST) * list (string * AST) :=
+        match ps with
+        | [] => ([], r)
+        | (pn, pty) :: rest =>
+            let r' := subst_drop_name pn r in
+            if subst_captures pn r' then
+              let z := fresh_name pn (pn :: map fst r') in
+              let (ps2, r2) := go rest ((pn, AstRef z) :: r') in
+              ((z, pty) :: ps2, r2)
+            else
+              let (ps2, r2) := go rest r' in
+              ((pn, pty) :: ps2, r2)
+        end
+      in
+      let (ps', rho1) := go params' rho in
+      AstFunTy tp ps' (subst_ast_env rho1 ret) effs
   | AstEnum n tp vars =>
       AstEnum n tp
         (map
@@ -361,91 +376,91 @@ Fixpoint subst_ast_fuel (fuel : nat) (x : string) (v : AST) (body : AST) {struct
               match variant with
               | (ctor, fields, ret0) =>
                   (ctor,
-                   map (subst_ast_fuel fuel' x v) fields,
-                   subst_ast_fuel fuel' x v ret0)
+                   map (subst_ast_env rho) fields,
+                   subst_ast_env rho ret0)
               end)
            vars)
   | AstMatch expr cases =>
-      AstMatch (subst_ast_fuel fuel' x v expr)
+      AstMatch (subst_ast_env rho expr)
         (map
            (fun c =>
               let pat := fst c in
               let bdy := snd c in
-              let bounds := pat_bound_names pat in
-              if string_in_list x bounds then c
-              else
-                match pat with
-                | PatWildcard => (pat, subst_ast_fuel fuel' x v bdy)
-                | PatVar n =>
-                    if free_in n v then
-                      let z := fresh_name n [x; n] in
-                      (PatVar z, subst_ast_fuel fuel' x v (rename_free n z bdy))
-                    else (pat, subst_ast_fuel fuel' x v bdy)
-                | PatConstructor ctor vs =>
-                    let fix freshen_vs (xs : list string) (b0 : AST) {struct xs}
-                      : list string * AST :=
-                      match xs with
-                      | [] => ([], b0)
-                      | vn :: rest =>
-                          if free_in vn v then
-                            let z := fresh_name vn (x :: vn :: rest) in
-                            let b1 := rename_free vn z b0 in
-                            let (vs2, b2) := freshen_vs rest b1 in
-                            (z :: vs2, b2)
-                          else
-                            let (vs2, b2) := freshen_vs rest b0 in
-                            (vn :: vs2, b2)
-                      end
-                    in
-                    let (vs', b1) := freshen_vs vs bdy in
-                    (PatConstructor ctor vs', subst_ast_fuel fuel' x v b1)
-                end)
+              match pat with
+              | PatWildcard => (pat, subst_ast_env rho bdy)
+              | PatVar n =>
+                  let rho' := subst_drop_name n rho in
+                  if subst_captures n rho' then
+                    let z := fresh_name n (n :: map fst rho') in
+                    (PatVar z, subst_ast_env ((n, AstRef z) :: rho') bdy)
+                  else (pat, subst_ast_env rho' bdy)
+              | PatConstructor ctor vs =>
+                  let rho_base := subst_drop_names vs rho in
+                  let fix freshen_vs (xs : list string) (r : list (string * AST)) {struct xs}
+                    : list string * list (string * AST) :=
+                    match xs with
+                    | [] => ([], r)
+                    | vn :: rest =>
+                        if subst_captures vn rho_base then
+                          let z := fresh_name vn (vn :: app rest (map fst rho_base)) in
+                          let (vs2, r2) := freshen_vs rest ((vn, AstRef z) :: r) in
+                          (z :: vs2, r2)
+                        else
+                          let (vs2, r2) := freshen_vs rest r in
+                          (vn :: vs2, r2)
+                    end
+                  in
+                  let (vs', rho1) := freshen_vs vs rho_base in
+                  (PatConstructor ctor vs', subst_ast_env rho1 bdy)
+              end)
            cases)
   | AstRecord n tp fields => AstRecord n tp fields
-  | AstFieldAccess expr f => AstFieldAccess (subst_ast_fuel fuel' x v expr) f
+  | AstFieldAccess expr f => AstFieldAccess (subst_ast_env rho expr) f
   | AstExtension n tp tgt meths =>
-      AstExtension n tp (subst_ast_fuel fuel' x v tgt)
-        (map (subst_ast_fuel fuel' x v) meths)
+      AstExtension n tp (subst_ast_env rho tgt)
+        (map (subst_ast_env rho) meths)
   | AstImport lang alias modp syms => AstImport lang alias modp syms
   | AstModule n params seal body =>
       AstModule n
-        (map (fun p => (fst p, subst_ast_fuel fuel' x v (snd p))) params)
+        (map (fun p => (fst p, subst_ast_env rho (snd p))) params)
         (match seal with
-         | Some s => Some (subst_ast_fuel fuel' x v s)
+         | Some s => Some (subst_ast_env rho s)
          | None => None
          end)
-        (map (subst_ast_fuel fuel' x v) body)
+        (map (subst_ast_env rho) body)
   | AstSignature n decls =>
-      AstSignature n (map (subst_ast_fuel fuel' x v) decls)
+      AstSignature n (map (subst_ast_env rho) decls)
   | AstFunctorApp f args =>
-      AstFunctorApp (subst_ast_fuel fuel' x v f) (map (subst_ast_fuel fuel' x v) args)
+      AstFunctorApp (subst_ast_env rho f) (map (subst_ast_env rho) args)
   | AstModTy exports =>
-      AstModTy (map (fun p => (fst p, subst_ast_fuel fuel' x v (snd p))) exports)
+      AstModTy (map (fun p => (fst p, subst_ast_env rho (snd p))) exports)
   | AstSigVal n tp params ret effs =>
       AstSigVal n tp
-        (map (fun p => (fst p, subst_ast_fuel fuel' x v (snd p))) params)
-        (subst_ast_fuel fuel' x v ret) effs
-  | AstTypeDecl n (Some ty) => AstTypeDecl n (Some (subst_ast_fuel fuel' x v ty))
+        (map (fun p => (fst p, subst_ast_env rho (snd p))) params)
+        (subst_ast_env rho ret) effs
+  | AstTypeDecl n (Some ty) => AstTypeDecl n (Some (subst_ast_env rho ty))
   | AstTypeDecl n None => AstTypeDecl n None
   | AstSigWith s eqs =>
-      AstSigWith (subst_ast_fuel fuel' x v s)
-        (map (fun p => (fst p, subst_ast_fuel fuel' x v (snd p))) eqs)
+      AstSigWith (subst_ast_env rho s)
+        (map (fun p => (fst p, subst_ast_env rho (snd p))) eqs)
   | AstPack m s =>
-      AstPack (subst_ast_fuel fuel' x v m) (subst_ast_fuel fuel' x v s)
+      AstPack (subst_ast_env rho m) (subst_ast_env rho s)
   | AstUnpack n s e b =>
-      let s' := subst_ast_fuel fuel' x v s in
-      let e' := subst_ast_fuel fuel' x v e in
-      if String.eqb n x then AstUnpack n s' e' b
-      else AstUnpack n s' e' (subst_ast_fuel fuel' x v b)
+      let s' := subst_ast_env rho s in
+      let e' := subst_ast_env rho e in
+      let rho' := subst_drop_name n rho in
+      if subst_captures n rho' then
+        let z := fresh_name n (n :: map fst rho') in
+        AstUnpack z s' e' (subst_ast_env ((n, AstRef z) :: rho') b)
+      else AstUnpack n s' e' (subst_ast_env rho' b)
   | AstFileImport n p => AstFileImport n p
   | AstMeta m => AstMeta m
-  | AstSpan sp inner => AstSpan sp (subst_ast_fuel fuel' x v inner)
+  | AstSpan sp inner => AstSpan sp (subst_ast_env rho inner)
   | AstError msg => AstError msg
-  end
   end.
 
 Definition subst_ast (x : string) (v : AST) (body : AST) : AST :=
-  subst_ast_fuel (S (ast_size body)) x v body.
+  subst_ast_env [(x, v)] body.
 
 Fixpoint whnf_fuel (fuel : nat) (expr : AST) : AST :=
   match fuel with
@@ -787,131 +802,120 @@ Definition ty_name_ok (scope allowed : list string) (n : string) : bool :=
         (orb (existsb (String.eqb n) scope)
              (existsb (String.eqb n) allowed)))).
 
-(** First offending type name in a type expression. Fuel is derived from the
-    AST size, and every member of the block decreases the same argument. *)
-Fixpoint first_unknown_name (fuel : nat) (scope allowed : list string)
-    (t : AST) {struct fuel} : option string :=
-  match fuel with
-  | 0 => None
-  | S fuel' =>
-      match t with
-      | AstSpan _ i => first_unknown_name fuel' scope allowed i
-      | AstRef n => if ty_name_ok scope allowed n then None else Some n
-      | AstApp f args =>
-          match first_unknown_name fuel' scope allowed f with
-          | Some x => Some x
-          | None => first_unknown_list fuel' scope allowed args
-          end
-      | AstImplicitApp f args =>
-          match first_unknown_name fuel' scope allowed f with
-          | Some x => Some x
-          | None => first_unknown_list fuel' scope allowed args
-          end
-      | AstTuple xs => first_unknown_list fuel' scope allowed xs
-      | AstFieldAccess _ _ => None
-      | _ => None
+(** First offending type name in a type expression (structurally recursive). *)
+Fixpoint first_unknown_name (scope allowed : list string)
+    (t : AST) {struct t} : option string :=
+  let fix go_list (ts : list AST) : option string :=
+    match ts with
+    | [] => None
+    | x :: rest =>
+        match first_unknown_name scope allowed x with
+        | Some y => Some y
+        | None => go_list rest
+        end
+    end
+  in
+  match t with
+  | AstSpan _ i => first_unknown_name scope allowed i
+  | AstRef n => if ty_name_ok scope allowed n then None else Some n
+  | AstApp f args =>
+      match first_unknown_name scope allowed f with
+      | Some x => Some x
+      | None => go_list args
       end
-  end
-with first_unknown_list (fuel : nat) (scope allowed : list string)
-    (ts : list AST) {struct fuel} : option string :=
-  match fuel with
-  | 0 => None
-  | S fuel' =>
-      match ts with
-      | [] => None
-      | x :: rest =>
-          match first_unknown_name fuel' scope allowed x with
-          | Some y => Some y
-          | None => first_unknown_list fuel' scope allowed rest
-          end
+  | AstImplicitApp f args =>
+      match first_unknown_name scope allowed f with
+      | Some x => Some x
+      | None => go_list args
       end
-  end
-with first_unknown_params (fuel : nat) (scope allowed : list string)
-    (ps : list (string * AST)) {struct fuel} : option string :=
-  match fuel with
-  | 0 => None
-  | S fuel' =>
-      match ps with
-      | [] => None
-      | (_, ty) :: rest =>
-          match first_unknown_name fuel' scope allowed ty with
-          | Some x => Some x
-          | None => first_unknown_params fuel' scope allowed rest
-          end
+  | AstTuple xs => go_list xs
+  | AstFieldAccess _ _ => None
+  | _ => None
+  end.
+
+Fixpoint first_unknown_list (scope allowed : list string)
+    (ts : list AST) {struct ts} : option string :=
+  match ts with
+  | [] => None
+  | x :: rest =>
+      match first_unknown_name scope allowed x with
+      | Some y => Some y
+      | None => first_unknown_list scope allowed rest
       end
-  end
-with unknown_ty_in_variants (fuel : nat) (scope allowed : list string)
-    (vs : list (string * list AST * AST)) {struct fuel} : option string :=
-  match fuel with
-  | 0 => None
-  | S fuel' =>
-      match vs with
-      | [] => None
-      | (_, fields, _) :: rest =>
-          match first_unknown_list fuel' scope allowed fields with
-          | Some x => Some x
-          | None => unknown_ty_in_variants fuel' scope allowed rest
-          end
+  end.
+
+Fixpoint first_unknown_params (scope allowed : list string)
+    (ps : list (string * AST)) {struct ps} : option string :=
+  match ps with
+  | [] => None
+  | (_, ty) :: rest =>
+      match first_unknown_name scope allowed ty with
+      | Some x => Some x
+      | None => first_unknown_params scope allowed rest
       end
-  end
-with unknown_ty_in_decl (fuel : nat) (allowed : list string) (d : AST)
-    {struct fuel} : option string :=
-  match fuel with
-  | 0 => None
-  | S fuel' =>
-      match d with
-      | AstSpan _ i => unknown_ty_in_decl fuel' allowed i
-      | AstDef _ tps params ret _ _ =>
-          let scope := app tps (ty_param_names params) in
-          match first_unknown_params fuel' scope allowed params with
-          | Some x => Some x
-          | None => first_unknown_name fuel' scope allowed ret
-          end
-      | AstSigVal _ tps params ret _ =>
-          let scope := app tps (ty_param_names params) in
-          match first_unknown_params fuel' scope allowed params with
-          | Some x => Some x
-          | None => first_unknown_name fuel' scope allowed ret
-          end
-      | AstEnum _ tps variants =>
-          unknown_ty_in_variants fuel' tps allowed variants
-      | AstRecord _ tps fields =>
-          first_unknown_params fuel' tps allowed fields
-      | AstTypeDecl _ (Some ty) => first_unknown_name fuel' [] allowed ty
-      | AstTypeDecl _ None => None
-      | AstBlock ss tail =>
-          match unknown_ty_in_decls fuel' allowed ss with
-          | Some x => Some x
-          | None => unknown_ty_in_decl fuel' allowed tail
-          end
-      | AstSignature _ ds => unknown_ty_in_decls fuel' allowed ds
-      | AstModule _ _ _ body => unknown_ty_in_decls fuel' allowed body
-      | AstExtension _ tps target methods =>
-          match first_unknown_name fuel' tps allowed target with
-          | Some x => Some x
-          | None => unknown_ty_in_decls fuel' (app tps allowed) methods
-          end
-      | _ => None
+  end.
+
+Fixpoint unknown_ty_in_variants (scope allowed : list string)
+    (vs : list (string * list AST * AST)) {struct vs} : option string :=
+  match vs with
+  | [] => None
+  | (_, fields, _) :: rest =>
+      match first_unknown_list scope allowed fields with
+      | Some x => Some x
+      | None => unknown_ty_in_variants scope allowed rest
       end
-  end
-with unknown_ty_in_decls (fuel : nat) (allowed : list string) (ds : list AST)
-    {struct fuel} : option string :=
-  match fuel with
-  | 0 => None
-  | S fuel' =>
-      match ds with
-      | [] => None
-      | d :: rest =>
-          match unknown_ty_in_decl fuel' allowed d with
-          | Some x => Some x
-          | None => unknown_ty_in_decls fuel' allowed rest
-          end
+  end.
+
+Fixpoint unknown_ty_in_decl (allowed : list string) (d : AST)
+    {struct d} : option string :=
+  let fix go_decls (allow : list string) (ds : list AST) : option string :=
+    match ds with
+    | [] => None
+    | x :: rest =>
+        match unknown_ty_in_decl allow x with
+        | Some y => Some y
+        | None => go_decls allow rest
+        end
+    end
+  in
+  match d with
+  | AstSpan _ i => unknown_ty_in_decl allowed i
+  | AstDef _ tps params ret _ _ =>
+      let scope := app tps (ty_param_names params) in
+      match first_unknown_params scope allowed params with
+      | Some x => Some x
+      | None => first_unknown_name scope allowed ret
       end
+  | AstSigVal _ tps params ret _ =>
+      let scope := app tps (ty_param_names params) in
+      match first_unknown_params scope allowed params with
+      | Some x => Some x
+      | None => first_unknown_name scope allowed ret
+      end
+  | AstEnum _ tps variants =>
+      unknown_ty_in_variants tps allowed variants
+  | AstRecord _ tps fields =>
+      first_unknown_params tps allowed fields
+  | AstTypeDecl _ (Some ty) => first_unknown_name [] allowed ty
+  | AstTypeDecl _ None => None
+  | AstBlock ss tail =>
+      match go_decls allowed ss with
+      | Some x => Some x
+      | None => unknown_ty_in_decl allowed tail
+      end
+  | AstSignature _ ds => go_decls allowed ds
+  | AstModule _ _ _ body => go_decls allowed body
+  | AstExtension _ tps target methods =>
+      match first_unknown_name tps allowed target with
+      | Some x => Some x
+      | None => go_decls (app tps allowed) methods
+      end
+  | _ => None
   end.
 
 Definition unknown_ty_in_program (env : list (string * AST)) (prog : AST)
   : option string :=
-  unknown_ty_in_decl (S (ast_size prog))
+  unknown_ty_in_decl
     (app (env_ty_names env) (declared_ty_names prog)) prog.
 
 (** Top-level [def] names of a program (module bodies are separate scopes). *)
@@ -1236,39 +1240,31 @@ Definition check_terminates (fn : string) (ps : list (string * AST)) (body : AST
   if negb (free_in fn body) then true
   else rec_calls_ok fn (map fst ps) [] body.
 
-(* Module export views are needed while checking nested module paths.  The
-   fuel is derived from the AST measure, so recursive signatures/modules do
-   not need a hardcoded ceiling. *)
-Fixpoint core_module_exports_fuel (fuel : nat) (body : list AST) : list (string * AST) :=
-  match fuel with
-  | 0 => []
-  | S fuel' =>
-      match body with
-      | [] => []
-      | d :: ds =>
-          let rest := core_module_exports_fuel fuel' ds in
-          match d with
-          | AstDef n tps ps ret _ effs =>
-              (n, AstFunTy tps ps ret effs) :: rest
-          | AstSigVal n tps ps ret effs =>
-              (n, AstFunTy tps ps ret effs) :: rest
-          | AstTypeDecl n opt => (n, AstTypeDecl n opt) :: rest
-          | AstModule n _ seal body0 =>
-              let ex :=
-                match seal with
-                | Some (AstModTy ex0) => ex0
-                | _ => core_module_exports_fuel fuel' body0
-                end
-              in (n, AstModTy ex) :: rest
-          | AstSpan _ inner => core_module_exports_fuel fuel' (inner :: ds)
-          | _ => rest
-          end
-      end
+(* Module export views are needed while checking nested module paths. *)
+Fixpoint core_module_exports_decl (d : AST) {struct d} : list (string * AST) :=
+  let fix go_list (ls : list AST) : list (string * AST) :=
+    match ls with
+    | [] => []
+    | x :: xs => app (core_module_exports_decl x) (go_list xs)
+    end
+  in
+  match d with
+  | AstDef n tps ps ret _ effs => [(n, AstFunTy tps ps ret effs)]
+  | AstSigVal n tps ps ret effs => [(n, AstFunTy tps ps ret effs)]
+  | AstTypeDecl n opt => [(n, AstTypeDecl n opt)]
+  | AstModule n _ seal body0 =>
+      let ex :=
+        match seal with
+        | Some (AstModTy ex0) => ex0
+        | _ => go_list body0
+        end
+      in [(n, AstModTy ex)]
+  | AstSpan _ inner => core_module_exports_decl inner
+  | _ => []
   end.
 
 Definition core_module_exports (body : list AST) : list (string * AST) :=
-  core_module_exports_fuel
-    (S (fold_left (fun n d => n + ast_size d) body 0)) body.
+  flat_map core_module_exports_decl body.
 
 Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struct expr} : TyResult AST :=
   match expr with
@@ -1746,16 +1742,15 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
   | AstMatch expr cases =>
       match infer_check env expr None with
       | TyOk scrut_ty =>
-          let fix peel_ctor (fuel : nat) (ty : AST) (n : nat) {struct fuel}
+          let fix peel_ctor (ty : AST) (n : nat) {struct n}
               : list AST :=
-            match fuel, n with
-            | 0, _ => []
-            | _, 0 => []
-            | S fuel', S n' =>
+            match n with
+            | 0 => []
+            | S n' =>
                 match strip_span (whnf ty) with
-                | AstPi _ a r _ => a :: peel_ctor fuel' r n'
+                | AstPi _ a r _ => a :: peel_ctor r n'
                 | AstFunTy _ ((_, a) :: ps) r e =>
-                    a :: peel_ctor fuel' (AstFunTy [] ps r e) n'
+                    a :: peel_ctor (AstFunTy [] ps r e) n'
                 | _ =>
                     let fix fill (k : nat) : list AST :=
                       match k with
@@ -1778,11 +1773,7 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
                   end
                 in
                 let ctor_ty := core_instantiate ctor_ty0 in
-                let tys :=
-                  peel_ctor
-                    (S (Nat.add (ast_size ctor_ty) (List.length vs)))
-                    ctor_ty (List.length vs)
-                in
+                let tys := peel_ctor ctor_ty (List.length vs) in
                 let fix zip (xs : list string) (ys : list AST)
                     : list (string * AST) :=
                   match xs, ys with

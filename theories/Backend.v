@@ -1,6 +1,9 @@
 From Stdlib Require Import Strings.String.
 From Stdlib Require Import List.
 From Stdlib Require Import Ascii.
+From Stdlib Require Import Arith.PeanoNat.
+From Stdlib Require Import Arith.Wf_nat.
+From Stdlib Require Import Lia.
 Import ListNotations.
 Open Scope string_scope.
 
@@ -329,16 +332,24 @@ Definition digit_char (d : nat) : string :=
   | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | _ => "9"
   end.
 
-Fixpoint nat_to_string_fuel (fuel n : nat) (acc : string) : string :=
-  match fuel with
-  | 0 => acc
-  | S f =>
-      if Nat.eqb n 0 then acc
-      else nat_to_string_fuel f (Nat.div n 10) (digit_char (Nat.modulo n 10) ++ acc)
-  end.
+Lemma backend_div10_lt_S : forall k, Nat.div (S k) 10 < S k.
+Proof.
+  intro k. apply Nat.div_lt; lia.
+Qed.
+
+Definition nat_to_string_aux : nat -> string -> string :=
+  Fix Wf_nat.lt_wf (fun _ => string -> string)
+    (fun n rec acc =>
+       match n as n0 return (n = n0 -> string) with
+       | 0 => fun _ => acc
+       | S k => fun Heq =>
+           rec (Nat.div (S k) 10)
+               (eq_rect_r (fun m => Nat.div (S k) 10 < m) (backend_div10_lt_S k) Heq)
+               (digit_char (Nat.modulo (S k) 10) ++ acc)
+       end eq_refl).
 
 Definition nat_to_string (n : nat) : string :=
-  if Nat.eqb n 0 then "0" else nat_to_string_fuel (S n) n "".
+  if Nat.eqb n 0 then "0" else nat_to_string_aux n "".
 
 Definition effect_label (eff : EffectRef) : string :=
   match eff with
@@ -1411,36 +1422,33 @@ with emit_go_block (sigs : GoSigEnv) (locals : GoLocalEnv) (ast : AST) {struct a
   | AstMeta id => [GoReturn (GoIdentifier ("/* ?meta_" ++ nat_to_string id ++ " */"))]
   end.
 
-Fixpoint emit_go_nested_module_decls (fuel : nat) (prefix : string)
-    (body : list AST) : list GoStmt :=
-  match fuel with
-  | 0 => []
-  | S fuel' =>
-      match body with
-      | [] => []
-      | AstDef dname _ params ret_ty bd _ :: xs =>
-          let ps := go_params_of params in
-          let ret := chester_to_go_type ret_ty in
-          let bls := go_bind_params [] ps in
-          GoFuncDecl (append (append prefix "_") dname) ps ret
-            (go_map_returns_top [] bls ret (emit_go_block [] bls bd))
-          :: emit_go_nested_module_decls fuel' prefix xs
-      | AstRecord rname _ fields :: xs =>
-          GoStruct (append (append prefix "_") rname) (go_fields_of fields)
-          :: emit_go_nested_module_decls fuel' prefix xs
-      | AstModule nested _ _ nested_body :: xs =>
-          app
-            (emit_go_nested_module_decls fuel'
-              (append (append prefix "_") nested) nested_body)
-            (emit_go_nested_module_decls fuel' prefix xs)
-      | AstSpan _ inner :: xs =>
-          emit_go_nested_module_decls fuel' prefix (inner :: xs)
-      | _ :: xs => emit_go_nested_module_decls fuel' prefix xs
-      end
+Fixpoint emit_go_nested_decl (prefix : string) (d : AST) {struct d} : list GoStmt :=
+  let fix go_list (p : string) (ls : list AST) : list GoStmt :=
+    match ls with
+    | [] => []
+    | x :: xs => app (emit_go_nested_decl p x) (go_list p xs)
+    end
+  in
+  match d with
+  | AstDef dname _ params ret_ty bd _ =>
+      let ps := go_params_of params in
+      let ret := chester_to_go_type ret_ty in
+      let bls := go_bind_params [] ps in
+      [GoFuncDecl (append (append prefix "_") dname) ps ret
+         (go_map_returns_top [] bls ret (emit_go_block [] bls bd))]
+  | AstRecord rname _ fields =>
+      [GoStruct (append (append prefix "_") rname) (go_fields_of fields)]
+  | AstModule nested _ _ nested_body =>
+      go_list (append (append prefix "_") nested) nested_body
+  | AstSpan _ inner =>
+      emit_go_nested_decl prefix inner
+  | _ => []
   end.
 
+Definition emit_go_nested_module_decls (prefix : string) (body : list AST) : list GoStmt :=
+  flat_map (emit_go_nested_decl prefix) body.
+
 Definition emit_go_module_package (name : string) (body : list AST) : GoStmt :=
-  let fuel := S (fold_left (fun n d => n + ast_size d) body 0) in
   let fix module_values (ls : list AST) : list (string * GoExpr) :=
     match ls with
     | [] => []
@@ -1454,7 +1462,7 @@ Definition emit_go_module_package (name : string) (body : list AST) : GoStmt :=
     end
   in
   GoBlock
-    (app (emit_go_nested_module_decls fuel name body)
+    (app (emit_go_nested_module_decls name body)
       [GoLet name go_iface (GoMapLiteral (module_values body))]).
 
 Definition emit_go (ast : AST) : GoStmt :=
