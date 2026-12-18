@@ -897,7 +897,8 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
                         | _ => UnboxCST (expand_seq_expr env rest_seq s) s
                         end
                     end
-                else if eqb kwd "def" then
+                else if orb (eqb kwd "def") (eqb kwd "theorem") then
+                    let is_thm := eqb kwd "theorem" in
                     let process_body (b : CST) : CST :=
                       match b with
                       | Block meths tail sp =>
@@ -921,7 +922,9 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
                                                   | SeqOf xs sp => expand_seq_expr env xs sp
                                                   | other => other
                                                   end
-                                                in with_effect_row ret effs s
+                                                in
+                                                let effs' := if is_thm then Some [] else effs in
+                                                with_effect_row ret effs' s
                                               else Symbol "Unknown" empty_span
                                           | _ => Symbol "Unknown" empty_span 
                                           end in
@@ -978,7 +981,9 @@ Fixpoint expand_cst (fuel: nat) (op_env : OpEnv) (c : CST) {struct fuel} : (CST 
                                                   | SeqOf xs sp => expand_seq_expr env xs sp
                                                   | other => other
                                                   end
-                                                in with_effect_row ret effs s
+                                                in
+                                                let effs' := if is_thm then Some [] else effs in
+                                                with_effect_row ret effs' s
                                               else Symbol "Unknown" empty_span
                                           | _ => Symbol "Unknown" empty_span 
                                           end in

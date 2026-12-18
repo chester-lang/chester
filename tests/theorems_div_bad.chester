@@ -1,0 +1,4 @@
+// Non-terminating theorem must be rejected because `theorem` requires totality (`/ {}`).
+theorem loop(): Eq(1, 1) = loop();
+
+def main(): Integer = 0;

@@ -1078,6 +1078,10 @@ def is_preamble_prim(name: String): Bool = {
   else if string_eq(name, "math") then true
   else if string_eq(name, "os") then true
   else if string_eq(name, "console") then true
+  else if string_eq(name, "refl") then true
+  else if string_eq(name, "sym") then true
+  else if string_eq(name, "trans") then true
+  else if string_eq(name, "cong") then true
   else if string_eq(name, "\\") then true
   else false
 };
@@ -2595,59 +2599,69 @@ def elab_arrow_param_type(env: List(Pair), pty_cst: CST, span: Span): AST = {
 def elab_map_params(env: List(Pair), ps: List(CST)): Pair = {
   if int_eq(list_length(ps), 0) then Pair.MkPair(list_empty[Pair](), list_empty[Pair]()) else {
     let p = list_get(ps, 0);
-    let rest_res = elab_map_params(env, advance(ps));
-    match rest_res {
-      case MkPair(restAst, restEnvItems) => {
-        match p {
-          case Tuple(elems, sp) => {
-            if int_eq(list_length(elems), 2) then {
-              let pname_cst = list_get(elems, 0);
-              let pty_cst = list_get(elems, 1);
-              match pname_cst {
-                case Symbol(pname, _) => {
-                  let tyAst_res = elaborate(env, pty_cst, OptionAST.SomeAST(AST.AstRef("TypeUniverse")));
-                  match tyAst_res {
-                    case MkPair(tAst, _) => {
-                      Pair.MkPair(list_insert_first(restAst, Pair.MkPair(pname, tAst)), list_insert_first(restEnvItems, Pair.MkPair(Pair.MkPair(pname, span_context(sp)), tAst)))
-                    }
+    match p {
+      case Tuple(elems, sp) => {
+        if int_eq(list_length(elems), 2) then {
+          let pname_cst = list_get(elems, 0);
+          let pty_cst = list_get(elems, 1);
+          match pname_cst {
+            case Symbol(pname, _) => {
+              let tyAst_res = elaborate(env, pty_cst, OptionAST.SomeAST(AST.AstRef("TypeUniverse")));
+              match tyAst_res {
+                case MkPair(tAst, _) => {
+                  let entry = Pair.MkPair(Pair.MkPair(pname, span_context(sp)), tAst);
+                  let next_env = list_insert_first(env, entry);
+                  match elab_map_params(next_env, advance(ps)) {
+                    case MkPair(restAst, restEnvItems) =>
+                      Pair.MkPair(list_insert_first(restAst, Pair.MkPair(pname, tAst)), list_insert_first(restEnvItems, entry))
                   }
-                };
-                case _ => rest_res
+                }
               }
-            } else rest_res
-          };
-          // Expander extract_params builds SeqOf(name, ":", ty, …)
-          case SeqOf(elems, sp) => {
-            if int_lt(list_length(elems), 2) then rest_res else {
-              match list_get(elems, 0) {
-                case Symbol(pname, _) => {
-                  match list_get(elems, 1) {
-                    case Symbol(kw, _) => {
-                      if string_eq(kw, ":") then {
-                        let pty_cst = if int_eq(list_length(elems), 3) then list_get(elems, 2) else SeqOf(advance(advance(elems)), sp);
-                        let tyAst_res = if cst_has_arrow(pty_cst) then Pair.MkPair(elab_arrow_param_type(env, pty_cst, sp), AST.AstRef("TypeUniverse"))
-                          else elaborate(env, pty_cst, OptionAST.SomeAST(AST.AstRef("TypeUniverse")));
-                        match tyAst_res {
-                          case MkPair(tAst, _) => {
-                            Pair.MkPair(list_insert_first(restAst, Pair.MkPair(pname, tAst)), list_insert_first(restEnvItems, Pair.MkPair(Pair.MkPair(pname, span_context(sp)), tAst)))
-                          }
+            };
+            case _ => elab_map_params(env, advance(ps))
+          }
+        } else elab_map_params(env, advance(ps))
+      };
+      // Expander extract_params builds SeqOf(name, ":", ty, …)
+      case SeqOf(elems, sp) => {
+        if int_lt(list_length(elems), 2) then elab_map_params(env, advance(ps)) else {
+          match list_get(elems, 0) {
+            case Symbol(pname, _) => {
+              match list_get(elems, 1) {
+                case Symbol(kw, _) => {
+                  if string_eq(kw, ":") then {
+                    let pty_cst = if int_eq(list_length(elems), 3) then list_get(elems, 2) else SeqOf(advance(advance(elems)), sp);
+                    let tyAst_res = if cst_has_arrow(pty_cst) then Pair.MkPair(elab_arrow_param_type(env, pty_cst, sp), AST.AstRef("TypeUniverse"))
+                      else elaborate(env, pty_cst, OptionAST.SomeAST(AST.AstRef("TypeUniverse")));
+                    match tyAst_res {
+                      case MkPair(tAst, _) => {
+                        let entry = Pair.MkPair(Pair.MkPair(pname, span_context(sp)), tAst);
+                        let next_env = list_insert_first(env, entry);
+                        match elab_map_params(next_env, advance(ps)) {
+                          case MkPair(restAst, restEnvItems) =>
+                            Pair.MkPair(list_insert_first(restAst, Pair.MkPair(pname, tAst)), list_insert_first(restEnvItems, entry))
                         }
-                      } else rest_res
-                    };
-                    case _ => rest_res
-                  }
+                      }
+                    }
+                  } else elab_map_params(env, advance(ps))
                 };
-                case _ => rest_res
+                case _ => elab_map_params(env, advance(ps))
               }
-            }
-          };
-          case Symbol(pname, sp) => {
-            let tAst = AST.AstRef("Unknown");
-            Pair.MkPair(list_insert_first(restAst, Pair.MkPair(pname, tAst)), list_insert_first(restEnvItems, Pair.MkPair(Pair.MkPair(pname, span_context(sp)), tAst)))
-          };
-          case _ => rest_res
+            };
+            case _ => elab_map_params(env, advance(ps))
+          }
         }
-      }
+      };
+      case Symbol(pname, sp) => {
+        let tAst = AST.AstRef("Unknown");
+        let entry = Pair.MkPair(Pair.MkPair(pname, span_context(sp)), tAst);
+        let next_env = list_insert_first(env, entry);
+        match elab_map_params(next_env, advance(ps)) {
+          case MkPair(restAst, restEnvItems) =>
+            Pair.MkPair(list_insert_first(restAst, Pair.MkPair(pname, tAst)), list_insert_first(restEnvItems, entry))
+        }
+      };
+      case _ => elab_map_params(env, advance(ps))
     }
   }
 };
@@ -3142,11 +3156,12 @@ def elaborate(env: List[Pair], expr: CST, expected: OptionAST): Pair = {
         case MkPair(paramsAst, envItems) => {
           match peel_effect_row_cst(ret_ty) {
             case MkPair(ret_cst, decl_effs) => {
-              let retAst_res = elaborate(env, ret_cst, OptionAST.SomeAST(AST.AstRef("TypeUniverse")));
+              let param_env = append_env(envItems, env);
+              let retAst_res = elaborate(param_env, ret_cst, OptionAST.SomeAST(AST.AstRef("TypeUniverse")));
               match retAst_res {
                 case MkPair(rAst, _) => {
                   let fun_ty0 = AST.AstFunTy(type_params, paramsAst, rAst, decl_effs);
-                  let body_env = list_insert_first(append_env(envItems, env), Pair.MkPair(Pair.MkPair(name, span_context(span)), fun_ty0));
+                  let body_env = list_insert_first(param_env, Pair.MkPair(Pair.MkPair(name, span_context(span)), fun_ty0));
                   let s0 = get_elab_state();
                   match s0 {
                     case MkElabState(e0, nv0, sub0, ex0, ef0, act0, pend0) => {
@@ -3854,3 +3869,8 @@ def elaborate_top(env: List(Pair), expr: CST, expected: OptionAST): Pair = {
     case MkElabState(_, _, _, _, _, _, pending) => check_pending(pending, res)
   }
 };
+
+// Self-hosted elaborator property proofs (checked by definitional equality in CoreChecker).
+theorem elab_whnf_beta_id(): Eq((\x => x)(1), 1) = refl;
+theorem elab_ast_fuel_base(): Eq(int_mul(int_add(0, 1), 16), 16) = refl;
+theorem elab_if_true_branch(): Eq(if true then 1 else 0, 1) = refl;

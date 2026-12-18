@@ -1850,28 +1850,27 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
         | other => (MultMany, other)
         end
       in
-      let fix map_params (ps : list (string * CST)) : ElabM (list (string * AST)) :=
+      let fix map_params (cur_env : TypeEnv) (ps : list (string * CST)) {struct ps}
+        : ElabM (list (string * AST) * TypeEnv) :=
         match ps with
-        | [] => ret []
+        | [] => ret ([], cur_env)
         | (pname, pty) :: rest =>
             let (m, pty0) := peel_mult_cst pty in
-            tyAst <- elaborate fuel' env pty0 (Some TypeUniverse) ;
-            restAst <- map_params rest ;
-            ret ((pname, wrap_mult m (fst tyAst)) :: restAst)
+            tyAst <- elaborate fuel' cur_env pty0 (Some TypeUniverse) ;
+            let pty_ast := fst tyAst in
+            let next_env := ((pname, context span), pty_ast) :: cur_env in
+            restRes <- map_params next_env rest ;
+            ret ((pname, wrap_mult m pty_ast) :: fst restRes, snd restRes)
         end
       in
-      paramsAst <- map_params params ;
-      let fix build_env (ps : list (string * AST)) (env0 : TypeEnv) {struct ps} : TypeEnv :=
-        match ps with
-        | [] => env0
-        | (pname, pty) :: rest => build_env rest (((pname, context span), snd (peel_mult pty)) :: env0)
-        end
-      in
+      paramsRes <- map_params env params ;
+      let paramsAst := fst paramsRes in
+      let param_env := snd paramsRes in
       let (ret_cst, decl_effs) := peel_effect_row_cst ret_ty in
-      retAst <- elaborate fuel' env ret_cst (Some TypeUniverse) ;
+      retAst <- elaborate fuel' param_env ret_cst (Some TypeUniverse) ;
       (* Bind the def name before the body so recursive calls resolve. *)
       let fun_ty0 := AstFunTy type_params paramsAst (fst retAst) decl_effs in
-      let body_env := ((name, context span), fun_ty0) :: build_env paramsAst env in
+      let body_env := ((name, context span), fun_ty0) :: param_env in
       old_pending <- get_pending ;
       set_pending [] ;;
       bodyAst <- elaborate fuel' body_env body (Some (fst retAst)) ;
@@ -2007,18 +2006,32 @@ Fixpoint elaborate (fuel : nat) (env : TypeEnv) (expr : CST) (expected : option 
         match opt_sort with
         | Some s => ret (AstUniverse s, AstUniverse (univSort s))
         | None =>
-            funcAst <- elaborate fuel' env func (Some TypeUniverse) ;
-            let fix check_targs (as_ : list CST) : ElabM (list AST) :=
-              match as_ with
-              | [] => ret []
-              | a :: rest =>
-                  aAst <- elaborate fuel' env a (Some TypeUniverse) ;
-                  restAst <- check_targs rest ;
-                  ret (fst aAst :: restAst)
-              end
-            in
-            argsRes <- check_targs args ;
-            ret (AstApp (fst funcAst) argsRes, TypeUniverse)
+            match func, args with
+            | Symbol "Eq" _, [a; b] =>
+                aAst <- elaborate fuel' env a None ;
+                bAst <- elaborate fuel' env b None ;
+                ret (AstApp (AstRef "Eq") [fst aAst; fst bAst],
+                     AstUniverse (SortUniv SortProp (OrdFin 0)))
+            | Symbol "Eq" _, [t; a; b] =>
+                tAst <- elaborate fuel' env t (Some TypeUniverse) ;
+                aAst <- elaborate fuel' env a None ;
+                bAst <- elaborate fuel' env b None ;
+                ret (AstApp (AstRef "Eq") [fst tAst; fst aAst; fst bAst],
+                     AstUniverse (SortUniv SortProp (OrdFin 0)))
+            | _, _ =>
+                funcAst <- elaborate fuel' env func (Some TypeUniverse) ;
+                let fix check_targs (as_ : list CST) : ElabM (list AST) :=
+                  match as_ with
+                  | [] => ret []
+                  | a :: rest =>
+                      aAst <- elaborate fuel' env a (Some TypeUniverse) ;
+                      restAst <- check_targs rest ;
+                      ret (fst aAst :: restAst)
+                  end
+                in
+                argsRes <- check_targs args ;
+                ret (AstApp (fst funcAst) argsRes, TypeUniverse)
+            end
         end
       else
       match func with

@@ -1,0 +1,23 @@
+// Theorem proving in Chester:
+// `theorem` enforces totality (closed pure row `/ {}`), `Eq(a, b)` lives in `Prop(0)`,
+// `refl` checks definitional equality via `whnf`, and `sym`/`trans`/`cong` compose proofs.
+
+theorem add_two_two(): Eq(int_add(2, 2), 4) = refl;
+
+theorem mul_three_four(): Eq(int_mul(3, 4), 12) = refl;
+
+theorem beta_id(): Eq((\x => x)(42), 42) = refl;
+
+theorem if_true_reduces(): Eq(if true then 10 else 20, 10) = refl;
+
+theorem bool_not_false(): Eq(bool_not(false), true) = refl;
+
+theorem nat_pred_one(): Eq(nat_pred(1), 0) = refl;
+
+theorem eq_sym_test(a: Integer, b: Integer, p: Eq(a, b)): Eq(b, a) = sym(p);
+
+theorem eq_trans_test(a: Integer, b: Integer, c: Integer, p: Eq(a, b), q: Eq(b, c)): Eq(a, c) = trans(p, q);
+
+theorem eq_cong_test(f: (x: Integer) -> Integer, a: Integer, b: Integer, p: Eq(a, b)): Eq(f(a), f(b)) = cong(f, p);
+
+def main(): Integer = 42;

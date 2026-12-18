@@ -608,13 +608,27 @@ Fixpoint subst_ast_env (rho : list (string * AST)) (body : AST) {struct body} : 
 Definition subst_ast (x : string) (v : AST) (body : AST) : AST :=
   subst_ast_env [(x, v)] body.
 
+Definition as_bool_lit (e : AST) : option bool :=
+  match e with
+  | AstBoolLit b => Some b
+  | AstRef "true" => Some true
+  | AstRef "false" => Some false
+  | _ => None
+  end.
+
 Fixpoint whnf_fuel (fuel : nat) (expr : AST) : AST :=
   match fuel with
   | 0 => expr
   | S fuel' =>
       match expr with
       | AstApp f args =>
-          let f' := whnf_fuel fuel' f in
+          let f0 := whnf_fuel fuel' f in
+          let f' :=
+            match f0 with
+            | AstTuple [inner] => whnf_fuel fuel' inner
+            | _ => f0
+            end
+          in
           match f' with
           | AstLam argName argTy body =>
               match args with
@@ -626,8 +640,99 @@ Fixpoint whnf_fuel (fuel : nat) (expr : AST) : AST :=
                   end
               | [] => f'
               end
+          | AstRef op =>
+              match args with
+              | [a] =>
+                  let a' := whnf_fuel fuel' a in
+                  if orb (String.eqb op "bool_not") (String.eqb op "not") then
+                    match as_bool_lit a' with
+                    | Some b => AstBoolLit (negb b)
+                    | None => AstApp f' [a']
+                    end
+                  else if String.eqb op "nat_pred" then
+                    match a' with
+                    | AstIntLit n => AstIntLit (PeanoNat.Nat.pred n)
+                    | _ => AstApp f' [a']
+                    end
+                  else AstApp f' args
+              | [a; b] =>
+                  let a' := whnf_fuel fuel' a in
+                  let b' := whnf_fuel fuel' b in
+                  if orb (String.eqb op "int_add") (String.eqb op "nat_add") then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstIntLit (m + n)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if orb (String.eqb op "int_sub") (String.eqb op "nat_sub") then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstIntLit (m - n)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "int_mul" then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstIntLit (m * n)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if orb (String.eqb op "int_eq") (String.eqb op "nat_eq") then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstBoolLit (PeanoNat.Nat.eqb m n)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if orb (String.eqb op "int_ne") (String.eqb op "nat_ne") then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstBoolLit (negb (PeanoNat.Nat.eqb m n))
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "int_lt" then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstBoolLit (PeanoNat.Nat.ltb m n)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "int_le" then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstBoolLit (PeanoNat.Nat.leb m n)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "int_gt" then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstBoolLit (PeanoNat.Nat.ltb n m)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "int_ge" then
+                    match a', b' with
+                    | AstIntLit m, AstIntLit n => AstBoolLit (PeanoNat.Nat.leb n m)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "bool_and" then
+                    match as_bool_lit a', as_bool_lit b' with
+                    | Some x, Some y => AstBoolLit (andb x y)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "bool_or" then
+                    match as_bool_lit a', as_bool_lit b' with
+                    | Some x, Some y => AstBoolLit (orb x y)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else if String.eqb op "string_eq" then
+                    match a', b' with
+                    | AstStringLit s1, AstStringLit s2 => AstBoolLit (String.eqb s1 s2)
+                    | _, _ => AstApp f' [a'; b']
+                    end
+                  else AstApp f' args
+              | _ => AstApp f' args
+              end
           | _ => AstApp f' args
           end
+      | AstIf c t e =>
+          match as_bool_lit (whnf_fuel fuel' c) with
+          | Some true => whnf_fuel fuel' t
+          | Some false => whnf_fuel fuel' e
+          | None => expr
+          end
+      | AstBlock [] tail => whnf_fuel fuel' tail
+      | AstBlock (AstLet x v :: rest) tail =>
+          let v' := whnf_fuel fuel' v in
+          whnf_fuel fuel' (subst_ast x v' (AstBlock rest tail))
       | AstSpan sp inner => whnf_fuel fuel' inner
       | _ => expr
       end
@@ -773,6 +878,7 @@ Definition is_preamble_prim (name : string) : bool :=
      "string_char_at"; "string_append"; "string_to_int"; "int_to_string";
      "list_length"; "list_get"; "list_empty"; "list_insert_first"; "advance";
      "true"; "false"; "null"; "undefined"; "resume";
+     "refl"; "sym"; "trans"; "cong";
      "fmt"; "math"; "os"; "console"].
 
 (* Mirror the elaborator: uppercase names remain accepted for legacy type and
@@ -906,7 +1012,7 @@ Definition is_non_function_ty (t : AST) : bool :=
 Definition is_builtin_ty_name (n : string) : bool :=
   existsb (String.eqb n)
     ["Integer"; "Int"; "Nat"; "Ordinal"; "String"; "Bool"; "Boolean"; "bool"; "Unit";
-     "Type"; "TypeUniverse"; "Prop"; "SSet"; "OrdinalUniv"; "SizeUniv";
+     "Type"; "TypeUniverse"; "Prop"; "SSet"; "OrdinalUniv"; "SizeUniv"; "Eq";
      "Any"; "Unknown"; "List"; "Option"; "Pair"; "Result"; "Tuple"; "Span"].
 
 (** Mangled module type components carry their hygiene context with '_'. *)
@@ -985,9 +1091,18 @@ Fixpoint first_unknown_name (scope allowed : list string)
   | AstSpan _ i => first_unknown_name scope allowed i
   | AstRef n => if ty_name_ok scope allowed n then None else Some n
   | AstApp f args =>
-      match first_unknown_name scope allowed f with
-      | Some x => Some x
-      | None => go_list args
+      match strip_span f with
+      | AstRef "Eq" =>
+          (* Eq(a, b) has value arguments; Eq(T, a, b) has type arg T + two values. *)
+          match args with
+          | [ty_arg; _; _] => first_unknown_name scope allowed ty_arg
+          | _ => None
+          end
+      | _ =>
+          match first_unknown_name scope allowed f with
+          | Some x => Some x
+          | None => go_list args
+          end
       end
   | AstImplicitApp f args =>
       match first_unknown_name scope allowed f with
@@ -1396,11 +1511,48 @@ Fixpoint core_module_exports_decl (d : AST) {struct d} : list (string * AST) :=
 Definition core_module_exports (body : list AST) : list (string * AST) :=
   flat_map core_module_exports_decl body.
 
+Definition peel_eq_ty (ty : AST) : option (AST * AST) :=
+  match strip_span (whnf ty) with
+  | AstApp f [a; b] =>
+      match strip_span f with
+      | AstRef "Eq" => Some (a, b)
+      | _ => None
+      end
+  | AstApp f [_; a; b] =>
+      match strip_span f with
+      | AstRef "Eq" => Some (a, b)
+      | _ => None
+      end
+  | _ => None
+  end.
+
+Definition def_eq_bool (a b : AST) : bool :=
+  let a' := whnf a in
+  let b' := whnf b in
+  orb (equiv_ast_raw a' b')
+    (match as_bool_lit a', as_bool_lit b' with
+     | Some x, Some y => Bool.eqb x y
+     | _, _ => false
+     end).
+
+(* Core bidirectional checker for elaborated ASTs (post-elaborator). *)
 Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struct expr} : TyResult AST :=
   match expr with
   | AstSpan _ inner => infer_check env inner expected
 
   | AstRef name =>
+      if String.eqb name "refl" then
+        match expected with
+        | Some exp =>
+            match peel_eq_ty exp with
+            | Some (lhs, rhs) =>
+                if def_eq_bool lhs rhs then TyOk exp
+                else TyErr "Proof failed: 'refl' cannot prove Eq — sides are not definitionally equal"
+            | None => meet_expected AnyType expected
+            end
+        | None => TyOk AnyType
+        end
+      else
       match lookup_type name env with
       | Some ty => meet_expected (core_instantiate ty) expected
       | None =>
@@ -1487,6 +1639,66 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
           end
         in check_meas args
       else
+      (* Propositional equality type `Eq(a, b)` / `Eq(T, a, b)` and proof combinators
+         `refl(x)`, `sym(p)`, `trans(p, q)`, `cong(f, p)`. *)
+      match strip_span func, args with
+      | AstRef "Eq", [a; b] =>
+          match infer_check env a None, infer_check env b None with
+          | TyOk _, TyOk _ => meet_expected (AstUniverse (SortUniv SortProp (OrdFin 0))) expected
+          | TyErr e, _ | _, TyErr e => TyErr e
+          end
+      | AstRef "Eq", [t; a; b] =>
+          match infer_check env t None, infer_check env a None, infer_check env b None with
+          | TyOk _, TyOk _, TyOk _ => meet_expected (AstUniverse (SortUniv SortProp (OrdFin 0))) expected
+          | TyErr e, _, _ | _, TyErr e, _ | _, _, TyErr e => TyErr e
+          end
+      | AstRef "refl", [x] =>
+          match infer_check env x None with
+          | TyErr e => TyErr e
+          | TyOk _ =>
+              match expected with
+              | Some exp =>
+                  match peel_eq_ty exp with
+                  | Some (lhs, rhs) =>
+                      if andb (def_eq_bool x lhs) (def_eq_bool lhs rhs) then TyOk exp
+                      else TyErr "Proof failed: 'refl' cannot prove Eq — sides are not definitionally equal"
+                  | None => meet_expected (AstApp (AstRef "Eq") [x; x]) expected
+                  end
+              | None => TyOk (AstApp (AstRef "Eq") [x; x])
+              end
+          end
+      | AstRef "sym", [p] =>
+          match infer_check env p None with
+          | TyErr e => TyErr e
+          | TyOk pty =>
+              match peel_eq_ty pty with
+              | Some (a, b) => meet_expected (AstApp (AstRef "Eq") [b; a]) expected
+              | None => TyErr "Proof failed: 'sym' expects an Eq proof"
+              end
+          end
+      | AstRef "trans", [p; q] =>
+          match infer_check env p None, infer_check env q None with
+          | TyErr e, _ | _, TyErr e => TyErr e
+          | TyOk pty, TyOk qty =>
+              match peel_eq_ty pty, peel_eq_ty qty with
+              | Some (a, b1), Some (b2, c) =>
+                  if def_eq_bool b1 b2 then
+                    meet_expected (AstApp (AstRef "Eq") [a; c]) expected
+                  else TyErr "Proof failed: 'trans' middle terms are not definitionally equal"
+              | _, _ => TyErr "Proof failed: 'trans' expects two Eq proofs"
+              end
+          end
+      | AstRef "cong", [fn_e; p] =>
+          match infer_check env fn_e None, infer_check env p None with
+          | TyErr e, _ | _, TyErr e => TyErr e
+          | TyOk _, TyOk pty =>
+              match peel_eq_ty pty with
+              | Some (a, b) =>
+                  meet_expected (AstApp (AstRef "Eq") [AstApp fn_e [a]; AstApp fn_e [b]]) expected
+              | None => TyErr "Proof failed: 'cong' expects an Eq proof"
+              end
+          end
+      | _, _ =>
       (* Builtin type constructors have fixed arity: [List(T)], [Option(T)],
          [Pair(A, B)], [Result(T, E)]. *)
       let ctor_arity_ok :=
@@ -1634,6 +1846,7 @@ Fixpoint infer_check (env : TypeEnv) (expr : AST) (expected : option AST) {struc
               in check_args args
           end
       | TyErr e => TyErr e
+      end
       end
 
   | AstImplicitApp func args =>

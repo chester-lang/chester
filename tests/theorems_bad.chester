@@ -1,0 +1,4 @@
+// False theorem: 2 + 2 != 5, so `refl` must be rejected by CoreChecker.
+theorem bad_math(): Eq(int_add(2, 2), 5) = refl;
+
+def main(): Integer = 0;

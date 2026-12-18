@@ -152,6 +152,10 @@ let ts_surface_aliases =
    const int_neg = prim__int_neg;\n\
    const int_eq = prim__int_eq;\n\
    const int_ne = prim__int_ne;\n\
+   const refl = undefined;\n\
+   const sym = (_p) => undefined;\n\
+   const trans = (_p, _q) => undefined;\n\
+   const cong = (_f, _p) => undefined;\n\
    const int_lt = prim__int_lt;\n\
    const int_gt = prim__int_gt;\n\
    const int_le = prim__int_le;\n\
@@ -291,6 +295,10 @@ var int_lt = prim__int_lt
 var int_gt = prim__int_gt
 var int_le = prim__int_le
 var int_ne = prim__int_ne
+var refl any = nil
+func sym(_p any) any { return nil }
+func trans(_p any, _q any) any { return nil }
+func cong(_f any, _p any) any { return nil }
 var int_ge = prim__int_ge
 var bool_or = prim__bool_or
 var bool_and = prim__bool_and
@@ -679,7 +687,11 @@ let rocq_effects_preamble =
    Definition int_ge (a b : nat) : bool := Nat.leb b a.\n\
    Definition int_eq (a b : nat) : bool := Nat.eqb a b.\n\
    Definition int_ne (a b : nat) : bool := negb (Nat.eqb a b).\n\
-   Definition Unit : chester_dyn := chester_unit.\n\n\
+   Definition Unit : chester_dyn := chester_unit.\n\
+   Definition refl : chester_dyn := chester_unit.\n\
+   Definition sym (_p : chester_dyn) : chester_dyn := chester_unit.\n\
+   Definition trans (_p _q : chester_dyn) : chester_dyn := chester_unit.\n\
+   Definition cong (_f _p : chester_dyn) : chester_dyn := chester_unit.\n\n\
    Parameter __chester_perform : string -> list chester_dyn -> chester_dyn.\n\
    Parameter __chester_handle : string -> (unit -> chester_dyn) -> list \
    (string * chester_dyn) -> chester_dyn.\n\

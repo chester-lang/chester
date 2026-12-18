@@ -673,6 +673,20 @@ let%expect_test "unit value () is rejected in type position" =
   expect_type_error "tests/unit_type_syntax_bad.chester";
   [%expect {| Unit type must be written 'Unit', not '()' |}]
 
+let%expect_test "theorems with refl, sym, trans, cong check" =
+  check_fixture "tests/theorems.chester";
+  [%expect {| tests/theorems.chester ok |}]
+
+let%expect_test "false theorem is rejected by refl definitional equality" =
+  expect_type_error "tests/theorems_bad.chester";
+  [%expect
+    {| Core check: Proof failed: 'refl' cannot prove Eq — sides are not definitionally equal |}]
+
+let%expect_test "non-terminating theorem is rejected as non-total" =
+  expect_type_error "tests/theorems_div_bad.chester";
+  [%expect
+    {| Termination check failed: recursive function 'loop' must declare the 'div' effect |}]
+
 let%expect_test "fixture modules import" =
   let root = repo_root (Sys.getcwd ()) in
   let main_bin = Filename.concat root "_build/default/bin/main.exe" in

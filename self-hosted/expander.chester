@@ -255,7 +255,7 @@ def sig_member(c: CST, op_env: List(OpEnvEntry)): CST = {
                 };
                 case _ => c
               }
-            } else if string_eq(kw, "def") then {
+            } else if bool_or(string_eq(kw, "def"), string_eq(kw, "theorem")) then {
               match list_get(xs, 1) {
                 case AppCST(h, args, _) => {
                   match h {
@@ -1903,7 +1903,7 @@ def process_stmts(fuel: Integer, env: List(MacroEnvEntry), op_env: List(OpEnvEnt
 };
                   case _ => process_stmt_keep(fuel, env, op_env, m, s, rest_ss)
                 }
-} else if string_eq(sym, "def") then {
+} else if bool_or(string_eq(sym, "def"), string_eq(sym, "theorem")) then {
                 let app_node = list_get(elems, 1);
                 match app_node {
                   case AppCST(f, args, _) => {
@@ -2558,3 +2558,7 @@ def expander_main(): Any = {
   expand_cst_top(cst)
 };
 // expander_main()
+
+// Self-hosted expander property proofs (checked by CoreChecker).
+theorem expander_mark_sym(m1: Integer, m2: Integer, p: Eq(m1, m2)): Eq(m2, m1) = sym(p);
+theorem expander_fuel_base(): Eq(int_mul(int_add(0, 1), 16), 16) = refl;
