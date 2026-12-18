@@ -910,3 +910,66 @@ Lemma lex_lt_nil : forall ctx ys, lex_lt ctx [] ys = false.
 Proof.
   intros ctx ys. reflexivity.
 Qed.
+
+Lemma filter_removes_str : forall x xs,
+  str_in x (filter (fun s => negb (String.eqb s x)) xs) = false.
+Proof.
+  intros x xs. induction xs as [|y rest IH]; simpl; [reflexivity|].
+  destruct (String.eqb y x) eqn:E; simpl.
+  - exact IH.
+  - rewrite String.eqb_sym in E. rewrite E. exact IH.
+Qed.
+
+Lemma invalidate_var_removes_pos : forall x ctx,
+  str_in x (ctx_pos (invalidate_var x ctx)) = false.
+Proof. intros x ctx. unfold invalidate_var. simpl. apply filter_removes_str. Qed.
+
+Lemma invalidate_var_removes_nonneg : forall x ctx,
+  str_in x (ctx_nonneg (invalidate_var x ctx)) = false.
+Proof. intros x ctx. unfold invalidate_var. simpl. apply filter_removes_str. Qed.
+
+Lemma invalidate_var_removes_nonempty : forall x ctx,
+  str_in x (ctx_nonempty (invalidate_var x ctx)) = false.
+Proof. intros x ctx. unfold invalidate_var. simpl. apply filter_removes_str. Qed.
+
+Lemma lex_lt_irrefl_ref_empty : forall x,
+  lex_lt empty_term_ctx [AstRef x] [AstRef x] = false.
+Proof.
+  intro x. unfold lex_lt, term_lt, term_le, term_lt_direct, resolve_expr, known_lt.
+  simpl. rewrite String.eqb_refl. reflexivity.
+Qed.
+
+Lemma term_lt_int_sub_requires_pos : forall x,
+  term_lt empty_term_ctx (AstApp (AstRef "int_sub") [AstRef x; AstIntLit 1]) (AstRef x) = false.
+Proof.
+  intro x. unfold term_lt, term_lt_direct, resolve_expr, known_lt, known_ge_nat.
+  simpl. rewrite String.eqb_refl. reflexivity.
+Qed.
+
+Lemma term_lt_int_sub_with_pos : forall x,
+  term_lt (add_pos x empty_term_ctx) (AstApp (AstRef "int_sub") [AstRef x; AstIntLit 1]) (AstRef x) = true.
+Proof.
+  intro x. unfold term_lt, term_lt_direct, resolve_expr, known_lt, known_ge_nat, str_in.
+  simpl. rewrite String.eqb_refl. reflexivity.
+Qed.
+
+Lemma term_lt_advance_requires_nonempty : forall xs,
+  term_lt empty_term_ctx (AstApp (AstRef "advance") [AstRef xs]) (AstRef xs) = false.
+Proof.
+  intro xs. unfold term_lt, term_lt_direct, resolve_expr, known_lt, str_in.
+  simpl. rewrite String.eqb_refl. reflexivity.
+Qed.
+
+Lemma term_lt_advance_with_nonempty : forall xs,
+  term_lt (add_nonempty xs empty_term_ctx) (AstApp (AstRef "advance") [AstRef xs]) (AstRef xs) = true.
+Proof.
+  intro xs. unfold term_lt, term_lt_direct, resolve_expr, known_lt, str_in.
+  simpl. rewrite String.eqb_refl. reflexivity.
+Qed.
+
+Lemma term_lt_ord_pred_with_pos : forall o,
+  term_lt (add_pos o (add_ordinal o empty_term_ctx)) (AstApp (AstRef "ord_pred") [AstRef o]) (AstRef o) = true.
+Proof.
+  intro o. unfold term_lt, term_lt_direct, resolve_expr, known_lt, str_in.
+  simpl. rewrite String.eqb_refl. reflexivity.
+Qed.

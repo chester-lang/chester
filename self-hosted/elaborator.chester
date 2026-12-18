@@ -572,24 +572,30 @@ def subst_ast(x: String, v: AST, body: AST): AST = {
     case _ => body
   }
 };
-def whnf(expr: AST): AST = {
-  match expr {
-    case AstApp(f, args) => {
-      let f_whnf = whnf(f);
-      match f_whnf {
-        case AstLam(argName, _, body) => {
-          if int_eq(list_length(args), 0) then f_whnf else {
-            let arg = list_get(args, 0);
-            let body_subst = subst_ast(argName, arg, body);
-            whnf(body_subst)
-          }
-};
-        case _ => AST.AstApp(f_whnf, args)
-      }
-    };
-    case _ => expr
+def whnf_fuel(fuel: Integer, expr: AST): AST = {
+  if int_le(fuel, 0) then expr else {
+    let fuel2 = int_sub(fuel, 1);
+    match expr {
+      case AstApp(f, args) => {
+        let f_whnf = whnf_fuel(fuel2, f);
+        match f_whnf {
+          case AstLam(argName, _, body) => {
+            if int_eq(list_length(args), 0) then f_whnf else {
+              let arg = list_get(args, 0);
+              let rest = advance(args);
+              let body_subst = subst_ast(argName, arg, body);
+              if int_eq(list_length(rest), 0) then whnf_fuel(fuel2, body_subst)
+              else whnf_fuel(fuel2, AST.AstApp(body_subst, rest))
+            }
+          };
+          case _ => AST.AstApp(f_whnf, args)
+        }
+      };
+      case _ => expr
+    }
   }
 };
+def whnf(expr: AST): AST = whnf_fuel(int_add(ast_size(expr), 16), expr);
 enum ExtMethod {
   case MkExtMethod(name: String, full: String)
 };

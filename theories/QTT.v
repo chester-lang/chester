@@ -77,6 +77,19 @@ Lemma mult_zero_prod : forall a b,
   mult_mul a b = MultZero -> a = MultZero \/ b = MultZero.
 Proof. destruct a, b; simpl; intro H; try discriminate; auto. Qed.
 
+Lemma mult_add_0_r : forall a, mult_add a MultZero = a.
+Proof. destruct a; reflexivity. Qed.
+
+Lemma mult_mul_1_r : forall a, mult_mul a MultOne = a.
+Proof. destruct a; reflexivity. Qed.
+
+Lemma mult_mul_0_r : forall a, mult_mul a MultZero = MultZero.
+Proof. destruct a; reflexivity. Qed.
+
+Lemma mult_distrib_r : forall a b c,
+  mult_mul (mult_add a b) c = mult_add (mult_mul a c) (mult_mul b c).
+Proof. destruct a, b, c; reflexivity. Qed.
+
 (* Peel multiplicity annotation encoded on parameter types (`#qtt_0` / `#qtt_1`). *)
 Fixpoint peel_mult (ty : AST) {struct ty} : Multiplicity * AST :=
   match ty with
@@ -98,6 +111,12 @@ Definition wrap_mult (m : Multiplicity) (ty : AST) : AST :=
   | MultOne => AstApp (AstRef "#qtt_1") [ty]
   | MultMany => ty
   end.
+
+Lemma peel_wrap_mult_zero : forall ty, peel_mult (wrap_mult MultZero ty) = (MultZero, ty).
+Proof. reflexivity. Qed.
+
+Lemma peel_wrap_mult_one : forall ty, peel_mult (wrap_mult MultOne ty) = (MultOne, ty).
+Proof. reflexivity. Qed.
 
 Definition qtt_pat_bounds (p : PatternAST) : list string :=
   match p with
@@ -360,3 +379,36 @@ Definition check_def_qtt (fn_mults : list (string * list Multiplicity))
         end
     end
   in go params.
+
+(* Key QTT soundness properties (proved in Rocq, no axioms). *)
+Lemma runtime_usage_universe_zero : forall fm x s,
+  runtime_usage fm x (AstUniverse s) = inr MultZero.
+Proof. reflexivity. Qed.
+
+Lemma runtime_usage_pi_zero : forall fm x n a r e,
+  runtime_usage fm x (AstPi n a r e) = inr MultZero.
+Proof. reflexivity. Qed.
+
+Lemma runtime_usage_decreases_zero : forall fm x args,
+  runtime_usage fm x (AstApp (AstRef "decreases") args) = inr MultZero.
+Proof. reflexivity. Qed.
+
+Lemma check_def_qtt_unused_linear : forall fm x ty,
+  check_def_qtt fm [(x, wrap_mult MultOne ty)] (AstIntLit 0) =
+  Some ("There are 0 uses of linear name '" ++ x ++ "'")%string.
+Proof. reflexivity. Qed.
+
+Lemma check_def_qtt_dup_linear : forall x ty,
+  check_def_qtt [] [(x, wrap_mult MultOne ty)] (AstApp (AstRef "int_add") [AstRef x; AstRef x]) =
+  Some ("There are 2 or more uses of linear name '" ++ x ++ "'")%string.
+Proof.
+  intros x ty. unfold check_def_qtt. simpl.
+  destruct (String.eqb x "int_add") eqn:E; rewrite String.eqb_refl; reflexivity.
+Qed.
+
+Lemma check_def_qtt_erased_ref : forall fm x ty,
+  check_def_qtt fm [(x, wrap_mult MultZero ty)] (AstRef x) =
+  Some ("Erased variable '" ++ x ++ "' is not accessible at run time")%string.
+Proof.
+  intros fm x ty. unfold check_def_qtt. simpl. rewrite String.eqb_refl. reflexivity.
+Qed.

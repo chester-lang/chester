@@ -19,6 +19,8 @@ def chester_to_go_type(ty: AST.AST): String = {
     case AstRef(name) => {
       if string_eq(name, "Int") then "int"
       else if string_eq(name, "Integer") then "int"
+      else if string_eq(name, "Nat") then "int"
+      else if string_eq(name, "Ordinal") then "int"
       else if string_eq(name, "String") then "string"
       else if string_eq(name, "Bool") then "bool"
       else if string_eq(name, "Boolean") then "bool"
@@ -29,7 +31,17 @@ def chester_to_go_type(ty: AST.AST): String = {
       else go_iface()
     };
     case AstMeta(_) => go_iface();
-    case AstApp(_, _) => go_iface();
+    case AstApp(fn_ty, args_ty) => {
+      match fn_ty {
+        case AstRef(fn_name) => {
+          if bool_or(string_eq(fn_name, "#qtt_0"), string_eq(fn_name, "#qtt_1")) then {
+            if int_gt(list_length(args_ty), 0) then chester_to_go_type(list_get(args_ty, 0))
+            else go_iface()
+          } else go_iface()
+        };
+        case _ => go_iface()
+      }
+    };
     case AstSpan(_, inner) => chester_to_go_type(inner);
     case _ => go_iface()
   }
@@ -672,10 +684,16 @@ def emit_go_expr(fuel: Integer, sigs: List(Pair), locals: List(Pair), ast: AST.A
         }
       };
       case AstApp(fn_expr, args) => {
-        let func_str = emit_go_expr(next_fuel, sigs, locals, fn_expr);
-        let args_strs = map_go_expr(next_fuel, sigs, locals, args);
-        let coerced = go_call_args(sigs, locals, fn_expr, args, args_strs);
-        go_call_emitted(go_app_direct(locals, fn_expr), func_str, coerced)
+        let is_dec = match fn_expr {
+          case AstRef(fn_name) => string_eq(fn_name, "decreases");
+          case _ => false
+        };
+        if is_dec then "nil" else {
+          let func_str = emit_go_expr(next_fuel, sigs, locals, fn_expr);
+          let args_strs = map_go_expr(next_fuel, sigs, locals, args);
+          let coerced = go_call_args(sigs, locals, fn_expr, args, args_strs);
+          go_call_emitted(go_app_direct(locals, fn_expr), func_str, coerced)
+        }
       };
       case AstImplicitApp(fn_expr, _) => emit_go_expr(next_fuel, sigs, locals, fn_expr);
       case AstFieldAccess(expr, field) =>

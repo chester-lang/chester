@@ -312,7 +312,7 @@ def seal_head(rest: List(CST)): Pair = {
     }
   }
 };
-def finish_module_seal(fuel: Integer, env: List(MacroEnvEntry), op_env: List(OpEnvEntry), m: Integer, modname: String, params: List(Pair), opaque: Bool, signame: String, seal_rest: List(CST), sp: Span, rest_ss: List[CST], s: CST): ExpandResultList = {
+def finish_module_seal(fuel: Integer, env: List(MacroEnvEntry), op_env: List(OpEnvEntry), m: Integer, modname: String, params: List(Pair), opaque: Bool, signame: String, seal_rest: List(CST), sp: Span, rest_ss: List(CST), s: CST): ExpandResultList = {
   if int_lt(list_length(seal_rest), 2) then process_stmt_keep(fuel, env, op_env, m, s, rest_ss) else {
     match list_get(seal_rest, 1) {
       case Block(_, _, _) => {
@@ -1444,8 +1444,9 @@ def is_tighter_than(fuel: Integer, start: String, target: String, env: List(OpEn
   }
 };
 def get_relation(op1: String, op2: String, env: List(OpEnvEntry)): RelResult = {
-  let t12 = is_tighter_than(100, op1, op2, env);
-  let t21 = is_tighter_than(100, op2, op1, env);
+  let rel_fuel = int_add(list_length(env), 1);
+  let t12 = is_tighter_than(rel_fuel, op1, op2, env);
+  let t21 = is_tighter_than(rel_fuel, op2, op1, env);
   if bool_and(t12, t21) then {
     // they are same
     let entry = lookup_op(op1, env);

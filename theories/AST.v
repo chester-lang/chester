@@ -267,6 +267,53 @@ Lemma piSort_level_poly :
   SortUniv SortType (OrdOmega 0).
 Proof. reflexivity. Qed.
 
+Lemma ord_eqb_refl : forall l, ord_eqb l l = true.
+Proof.
+  induction l; simpl.
+  - apply Nat.eqb_refl.
+  - apply Nat.eqb_refl.
+  - apply String.eqb_refl.
+  - exact IHl.
+  - rewrite IHl1, IHl2. reflexivity.
+Qed.
+
+Lemma sort_eqb_refl : forall s, sort_eqb s s = true.
+Proof.
+  destruct s as [[| |] l | |]; simpl; try reflexivity.
+  all: apply ord_eqb_refl.
+Qed.
+
+Lemma ord_max_0_l : forall l, ord_max (OrdFin 0) l = l.
+Proof. destruct l; simpl; reflexivity. Qed.
+
+Lemma ord_max_0_r : forall l, ord_max l (OrdFin 0) = l.
+Proof. destruct l as [n | | | |]; [destruct n; reflexivity | ..]; simpl; reflexivity. Qed.
+
+Lemma ord_max_omega_l : forall i l,
+  match l with
+  | OrdOmega j => ord_max (OrdOmega i) l = OrdOmega (Nat.max i j)
+  | _ => ord_max (OrdOmega i) l = OrdOmega i
+  end.
+Proof. destruct l; simpl; reflexivity. Qed.
+
+Lemma univSort_neq_fin : forall n,
+  sort_eqb (SortUniv SortType (OrdFin n)) (univSort (SortUniv SortType (OrdFin n))) = false.
+Proof.
+  intro n. simpl. induction n as [|n IH]; simpl; [reflexivity | exact IH].
+Qed.
+
+Lemma univSort_neq_omega : forall i,
+  sort_eqb (SortUniv SortType (OrdOmega i)) (univSort (SortUniv SortType (OrdOmega i))) = false.
+Proof.
+  intro i. simpl. induction i as [|i IH]; simpl; [reflexivity | exact IH].
+Qed.
+
+Lemma piSort_nondep : forall x s1 s2,
+  sort_free_in x s2 = false -> piSort x s1 s2 = funSort s1 s2.
+Proof.
+  intros x s1 s2 Hfree. unfold piSort. rewrite Hfree. reflexivity.
+Qed.
+
 (* 
   The Abstract Syntax Tree (AST). 
   Notice how it includes Meta variables that point to the solver's state. 
